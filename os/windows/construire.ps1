@@ -53,7 +53,7 @@ if ($Carte -eq 'nvidia') {
         }
     }
     if (-not $cuda) { [void]$manque.Add('CUDA Toolkit 13 pour Windows (nvcc) : voir os\windows\INSTALLER.txt') }
-    elseif (-not (Test-Path (Join-Path $cuda 'include\cub'))) { [void]$manque.Add('CUDA Toolkit : le composant Development / Libraries (dossier include\cub absent)') }
+    elseif (-not (Test-Path (Join-Path $cuda 'include\cub')) -and -not (Test-Path (Join-Path $cuda 'include\cccl\cub'))) { [void]$manque.Add('CUDA Toolkit : le composant Development / Libraries (dossier include\cub absent)') }
 } else {
     if ($env:HIP_PATH -and (Test-Path (Join-Path $env:HIP_PATH 'bin\clang++.exe'))) { $hip = $env:HIP_PATH.TrimEnd('\') }
     if (-not $hip) { [void]$manque.Add('AMD HIP SDK pour Windows, 7.1 ou plus (variable HIP_PATH, bin\clang++.exe) : voir os\windows\INSTALLER.txt') }
