@@ -97,7 +97,7 @@ $ErrorActionPreference = 'Continue'
 if ($LASTEXITCODE) { Write-Host "cmake a échoué, code $LASTEXITCODE"; exit 1 }
 Write-Host "Compilation, $Taches à la fois.  Les fichiers de la carte prennent plusieurs minutes chacun."
 $debut = Get-Date
-& $ninja -C $Dossier -j $Taches
+& $ninja -C $Dossier -k 0 -j $Taches
 if ($LASTEXITCODE) { Write-Host "la compilation a échoué, code $LASTEXITCODE ; relancer la même commande reprend où elle s'est arrêtée"; exit 1 }
 
 # --- les bibliothèques à côté des programmes : l'utilisateur n'installe que le pilote de sa carte ---

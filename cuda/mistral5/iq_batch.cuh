@@ -417,9 +417,9 @@ static __global__ void __launch_bounds__(256) batch_deep(const batch_args a) {
 #pragma unroll
                     for (int i = 0; i < NT; ++i) { uint32_t c[4]; mma32_from(c, a0, a1, a2, a3, b & 1 ? z[i].z : z[i].x, b & 1 ? z[i].w : z[i].y, zero); fold(i, c, f.x, f.y, t0, t1); }
                 }
-                if constexpr (with_min(TY))
+                if constexpr (with_min(TY)) {
 #pragma unroll
-                    for (int i = 0; i < NT; ++i) { float *const o = acc[i][m]; o[0] = fmaf(f.z, y[i].y, o[0]); o[1] = fmaf(f.z, y[i].w, o[1]); o[2] = fmaf(f.w, y[i].y, o[2]); o[3] = fmaf(f.w, y[i].w, o[3]); }
+                    for (int i = 0; i < NT; ++i) { float *const o = acc[i][m]; o[0] = fmaf(f.z, y[i].y, o[0]); o[1] = fmaf(f.z, y[i].w, o[1]); o[2] = fmaf(f.w, y[i].y, o[2]); o[3] = fmaf(f.w, y[i].w, o[3]); } }
             }
         }
         __syncthreads();
