@@ -1,0 +1,10 @@
+0x20d6b2c2ad4b0dc5ull, // Q4_K_1
+0x0d0ad713333806d5ull, // IQ3_S
+0x5aef0bf8217e3e3dull, // Q4_K
+0xcee02a8040e75e65ull, // IQ1_S
+0x5debcbd039eea761ull, // IQ2_XXS
+0x68f6cd296c833ed1ull, // IQ2_XS
+0x51a7141c516b9b55ull, // IQ2_S
+0xb9f3eb2faae5747dull, // IQ3_XXS
+0x18b10bb55c3786b5ull, // IQ4_XS
+0x5a88484a45ecb521ull, // Q5_K

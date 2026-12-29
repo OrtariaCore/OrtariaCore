@@ -1,0 +1,27 @@
+OrtariaCore sous Windows : quoi installer
+
+POUR S'EN SERVIR (dossier déjà construit)
+  - Windows 11, processeur avec AVX2.
+  - Le pilote à jour de la carte.  GeForce : un pilote qui annonce CUDA 13 ou plus (commande nvidia-smi).
+    Radeon RX 7000 ou 9000 : le pilote Adrenalin, qui contient le programme HIP.
+  - Rien d'autre : ni WSL, ni Python, ni CUDA.
+
+POUR CONSTRUIRE, carte NVIDIA
+  1. Visual Studio Build Tools 2022 (visualstudio.microsoft.com, « Tools for Visual Studio »), environ 10 Go.  Dans l'installateur :
+       Charge de travail   : Desktop development with C++   (avec un Windows 11 SDK, déjà coché)
+       Composant individuel: C++ Clang Compiler for Windows          (Microsoft.VisualStudio.Component.VC.Llvm.Clang)
+       Composant individuel: C++ CMake tools for Windows, déjà coché (Microsoft.VisualStudio.Component.VC.CMake.Project)
+     En une commande, à taper soi-même :
+       winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Llvm.Clang --includeRecommended"
+  2. CUDA Toolkit 13 pour Windows x86_64 (developer.nvidia.com/cuda-downloads), environ 5 Go.  Installation personnalisée :
+       il suffit de CUDA / Development et CUDA / Runtime.  Depuis la version 13, le pilote n'y est plus : l'installer à part.
+     Installer Visual Studio AVANT CUDA.
+  3. powershell -ExecutionPolicy Bypass -File os\windows\construire.ps1
+
+POUR CONSTRUIRE, carte AMD
+  1. Visual Studio Build Tools 2022, comme ci-dessus (le composant Clang est inutile : celui du HIP SDK sert).
+  2. AMD HIP SDK pour Windows 7.1 ou plus (amd.com, « HIP SDK »), environ 10 Go, avec ses bibliothèques.
+  3. powershell -ExecutionPolicy Bypass -File os\windows\construire.ps1 -Carte amd -Radeon gfx1100
+
+Le « -ExecutionPolicy Bypass » ne vaut que pour cette commande : le réglage du PC ne change pas.
+Place : 10 Go pour construire, plus les modèles.

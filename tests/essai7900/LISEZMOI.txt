@@ -1,0 +1,49 @@
+Essai d'OrtariaCore sur une RX 7900 XTX (ou XT) : Qwen4, NemoChonk et Glimmer
+
+  ./essai.sh DOSSIER_POIDS SORTIE
+
+Il faut :
+  - Linux avec le pilote amdgpu du noyau, et le droit d'ouvrir /dev/kfd et /dev/dri (groupes render et video).
+    ROCm n'a pas besoin d'être installé : ses bibliothèques sont dans lib/.
+    Dans un conteneur : --device /dev/kfd --device /dev/dri
+  - un processeur x86-64 avec AVX2, bash, 20 Go de carte libres ; 32 Go de RAM (48 pour garder la table n-gram de Qwen4 en RAM).
+    NemoChonk compte sa RAM avant de démarrer : s'il en manque, il le dit et l'essai continue sans lui ;
+  - dans DOSSIER_POIDS, un modèle dont les fichiers manquent étant sauté :
+      Qwen4      Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf   15537914144 octets
+                 Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf   11520258240
+                 dflash2.safetensors (ou model.safetensors)            790326352
+      NemoChonk  nano-iq2s-m5r2.gguf                                 34755855616   le fichier empaqueté, pas celui qui est publié
+      Glimmer    dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf              1883987232   pour toutes les versions
+                 mmproj-Muse-Glimmer-1.5-30B-INT4.gguf                1664293760   pour toutes les versions
+                 Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf                15686273120   version 24 Go
+                 Muse-Glimmer-1.5-30B-Ortaria-16GB.gguf              14783441184   version 16 Go (facultatif)
+                 Muse-Glimmer-1.5-30B-Ora-2.5bpw.gguf                 8878685888   version 12 Go (facultatif)
+    Sans les poids, les étapes de la carte seule passent quand même.
+  Copier les poids AVANT de lancer : le temps de copie compterait dans l'heure de location.
+
+Ordre : la carte, la mémoire et le bus, la justesse des noyaux, la justesse des trois modèles (réponses courtes), la vitesse des
+noyaux par taille de bloc, puis l'essentiel de Qwen4, NemoChonk et Glimmer.  Les comparaisons (hipGraph, blocs, sans brouillon,
+NemoChonk réglé comme pour 16 Go, Qwen4 sur une carte ramenée à 12 Go, autres versions de Glimmer) viennent ensuite.
+
+Durée : une heure par lancement (DUREE=secondes pour changer).  Chaque étape a sa limite.
+  Au pire, si chaque étape allait jusqu'à sa limite : 94 minutes pour l'essentiel, dont 44 de justesse et 11 de lecture du disque, et 146
+  pour les comparaisons.  C'est une borne, pas une prévision.  Si l'heure ne suffit pas, relancer la même commande : l'essai continue.
+  MODELES="nemochonk"   un seul modèle          SUITE=0   sans les comparaisons          REFAIRE="nemo-1"   refaire une étape réussie
+
+Après une coupure, relancer la même commande : ce qui a réussi n'est pas refait, sauf la machine et la carte, regardées à chaque fois.
+Une étape est refaite si sa commande ou ses réglages (DS4_*, GPU_*, HSA_*) ont changé.  Avec une autre carte ou d'autres programmes,
+les anciens résultats sont rangés dans SORTIE/avant-1, avant-2... et tout est refait.
+À lire : SORTIE/BILAN.txt.  À rapporter : tout le dossier SORTIE sauf tmp/.
+Code de fin : 0 allé au bout, 1 pas de carte utilisable, 2 un calcul est faux.
+
+Au moment où ce dossier a été fait, RIEN n'avait encore tourné sur une carte AMD.
+Compilé et vérifié sur processeur ne veut pas dire « marche ».  Aucun chiffre de vitesse n'est promis.
+
+Seuils : noyaux à 50 % au moins du débit de lecture mesuré, diagnostic sous 35 % ; Qwen4 à 120 tok/s au moins en texte avec
+brouillon ; un réglage est gardé si le gain médian est d'au moins 3 % dans les deux sens, et si tous les textes sont les mêmes.
+  Faux, l'essai s'arrête : un résultat qui n'est pas un nombre, des bits qui devaient être les mêmes, un écart de plus de 10 %, aucune
+    réponse juste aux deux questions les plus simples (17 fois 23, capitale de l'Australie).
+  À regarder, l'essai continue : un écart un peu au-dessus de sa limite, une autre réponse inattendue.  C'est en tête du bilan.
+Une réponse dont le texte change avec le brouillon ou le réglage n'entre dans aucune médiane : le bilan dit combien.
+
+La puissance et les fréquences ne sont pas touchées, seulement lues (SORTIE/carte.csv, une ligne par seconde).

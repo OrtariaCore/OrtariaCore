@@ -1,0 +1,43 @@
+Essai d'OrtariaCore sous Windows 11 : RTX 5070 Ti 16 Go, 32 Go de RAM
+
+  powershell -ExecutionPolicy Bypass -File essai.ps1 -Poids D:\modeles
+
+AVANT
+  1. Installer les outils : Visual Studio Build Tools 2022, puis CUDA Toolkit 13.  Le détail est dans INSTALLER.txt.
+     L'essai n'installe rien.  « essai.ps1 -Verifier » dit ce qui manque.
+  2. Copier ce dossier sur un disque du PC, dans un chemin court et sans accents, comme D:\essai-pc.  Garder 15 Go libres.
+  3. Mettre les modèles dans un seul dossier, sur un SSD.  Un modèle dont les fichiers manquent est sauté :
+       Qwen4      Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf   15537914144 octets
+                  Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf   11520258240
+                  dflash2.safetensors (ou model.safetensors)            790326352
+       NemoChonk  nano-iq2s-m5r2.gguf                                 34755855616   le fichier empaqueté, pas celui qui est publié
+       Glimmer    dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf              1883987232
+                  mmproj-Muse-Glimmer-1.5-30B-INT4.gguf                1664293760
+                  Muse-Glimmer-1.5-30B-Ortaria-16GB.gguf              14783441184
+  4. Fermer les jeux, le navigateur, et tout ce qui se sert de la carte ou de la RAM.
+
+CE QU'IL FAIT
+  Construction, 90 minutes au plus.  Puis, dans l'ordre :
+    systeme            la couche qui remplace Unix, sans la carte : fichiers de plus de 4 Gio, accents, verrous, sockets, lectures parallèles
+    carte              ce que Windows laisse prendre : mémoire de la carte, RAM épinglée, vitesse du bus, attente des noyaux
+    noyaux             calculs des noyaux, comparés entre eux
+    qwen4-logits, qwen4-compare     les mêmes mots que sur une RTX 3090 sous Linux
+    qwen4-brouillon    le brouillon contre un calcul simple
+    ...-juste          deux questions simples ou plus à chaque modèle, par le lanceur, comme un utilisateur
+    qwen4-1, nemochonk-1, glimmer-1     les vitesses : 8 textes, 4 codes, 3 lectures ; NemoChonk en top_p 1 et 0,95
+    ...-2              la même chose dans un autre ordre, puis Qwen4 avec et sans brouillon : les mêmes mots ?
+  Chaque étape a sa limite de temps.  Un calcul faux arrête tout.  Un autre échec n'arrête pas la suite.
+  Au pire, si chaque étape allait à sa limite : 1 heure pour la justesse, 47 minutes pour les vitesses, 1 h 02 pour le second passage.
+  C'est une borne, pas une prévision.
+
+APRÈS
+  Relancer la même commande continue : ce qui a réussi n'est pas refait.
+  À lire : resultats\BILAN.txt.  À rapporter : tout le dossier resultats.
+
+IL NE CHANGE RIEN AU PC
+  Ni pilote, ni puissance, ni fréquences, ni fichier d'échange, ni règle d'exécution (Bypass ne vaut que pour cette commande).
+  Il écrit dans ce dossier et dans le dossier temporaire de Windows.  Pour tout enlever : effacer ce dossier.
+  Windows peut demander si le programme a le droit d'écouter sur le réseau : refuser ne gêne pas, tout reste sur 127.0.0.1.
+
+RIEN n'a encore tourné sur un vrai Windows au moment où ce dossier a été fait.  Compilé avec mingw et essayé sous Wine, sans carte :
+la compilation avec Visual Studio et CUDA peut échouer.  Dans ce cas, rapporter resultats\construction.log.

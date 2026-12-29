@@ -1,0 +1,56 @@
+name: windows
+on:
+  workflow_dispatch:
+    inputs:
+      generations:
+        description: "GeForce generations: 86 RTX 30, 89 RTX 40, 120 RTX 50"
+        default: "120"
+permissions:
+  contents: read
+jobs:
+  nvidia:
+    runs-on: windows-2022
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: CUDA Toolkit 13
+        shell: pwsh
+        timeout-minutes: 60
+        run: |
+          $v = '13.3.0'
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\cuda.exe" "https://developer.download.nvidia.com/compute/cuda/$v/network_installers/cuda_${v}_windows_network.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          $s = Get-AuthenticodeSignature "$env:RUNNER_TEMP\cuda.exe"
+          if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'NVIDIA') { Write-Host "signature: $($s.Status)"; exit 1 }
+          $p = Start-Process "$env:RUNNER_TEMP\cuda.exe" -ArgumentList '-s', '-n' -Wait -PassThru
+          Write-Host "installer code $($p.ExitCode)"
+          $c = Get-ChildItem "$env:ProgramFiles\NVIDIA GPU Computing Toolkit\CUDA" -Directory | Select-Object -First 1
+          & "$($c.FullName)\bin\nvcc.exe" --version
+          if ($LASTEXITCODE) { exit 1 }
+          "CUDA_PATH=$($c.FullName)" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: What is there
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File os\windows\construire.ps1 -Verifier
+      - name: Build
+        shell: powershell
+        env:
+          GENERATIONS: ${{ inputs.generations }}
+        run: |
+          powershell -ExecutionPolicy Bypass -File os\windows\construire.ps1 -Dossier "$env:GITHUB_WORKSPACE\construit" -Generations "$env:GENERATIONS"
+          exit $LASTEXITCODE
+      - name: System layer, without a card
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $t = Get-ChildItem construit\ortaria -Recurse -Filter test_os.exe | Select-Object -First 1
+          if (-not $t) { Write-Host 'test_os.exe not found'; exit 1 }
+          Push-Location $t.DirectoryName
+          & $t.FullName
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ortaria-windows-nvidia
+          retention-days: 5
+          path: |
+            construit/ortaria
+            !construit/ortaria/**/cublas*.dll
