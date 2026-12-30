@@ -3838,7 +3838,7 @@ extern "C" int ds4_gpu_qwen4_vision_encode(float *out, const float *patches, con
 
 /* The same encoder with nothing of it kept on the card: each matrix comes from the file when it is needed, by parts, into a workspace
  * of 8 rows of n_embd a patch and two stages.  `work`: a region of the card free for that time, NULL: allocated here and given back. */
-static const uint64_t VIS_STAGE = (uint64_t)16 << 20, VIS_VECTORS = (uint64_t)64 << 10;
+static const uint64_t VIS_STAGE = (uint64_t)16 << 20, VIS_VECTORS = (uint64_t)128 << 10;
 extern "C" uint64_t ds4_gpu_qwen4_vision_work(uint32_t N, const ds4_qwen4_vision_weights *w) {
     using namespace qwen4_cuda;
     return w ? (uint64_t)N*w->n_embd*8*4 + 2*VIS_STAGE + VIS_VECTORS + 256 : 0;
@@ -3854,7 +3854,10 @@ extern "C" int ds4_gpu_qwen4_vision_stream(float *out, const float *patches, con
         (D != 64 && D != 72) || H*D != E || !FF || !O || !P || P > 32 || E%32) return 0;
     const unsigned IP = 3*P*P, ME = E*M*M, merged = N/(M*M);
     const uint64_t need = ds4_gpu_qwen4_vision_work(N,w), unit = (uint64_t)N*E;
-    if (IP > E || FF > 6*E || O > ME || 3*(uint64_t)E*4 > VIS_VECTORS/4 || (uint64_t)ME*4 > VIS_VECTORS/4) return 0;
+    if (IP > E || FF > 6*E || O > ME || (uint64_t)std::max(std::max(3*E,ME),FF)*4 > VIS_VECTORS/4) {
+        fprintf(stderr, "ds4: Qwen4 vision: an encoder of another shape (%u, %u, %u)\n", E, FF, O);
+        return 0;
+    }
     void *own = NULL;
     if (!work) {
         if (cudaMalloc(&own,need) != cudaSuccess) {
