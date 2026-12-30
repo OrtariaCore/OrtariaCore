@@ -3,45 +3,52 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "release that holds the installers"
-        required: true
+        description: "not used on this branch"
+        required: false
 permissions:
   contents: read
 jobs:
   windows:
-    runs-on: windows-2022
-    timeout-minutes: 15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        shell: [powershell, pwsh]
+        os: [windows-2022, windows-2025]
     steps:
-      - name: Terminal and window, one command each
+      - name: Where the installers stop
         shell: pwsh
         env:
-          TAG: ${{ inputs.tag }}
-          SH: ${{ matrix.shell }}
-          ORTARIA_NO_START: "1"
+          TERMINAL: ${{ secrets.TRIAL_TERMINAL }}
+          WINDOW: ${{ secrets.TRIAL_WINDOW }}
         run: |
-          $base = "https://github.com/OrtariaCore/OrtariaCore/releases/download/$env:TAG"
+          $ErrorActionPreference = 'Continue'
+          $t = $env:RUNNER_TEMP
+          curl.exe -fsSL -o "$t\terminal.exe" "$env:TERMINAL"; Write-Host "download terminal $LASTEXITCODE"
+          curl.exe -fsSL -o "$t\window.exe" "$env:WINDOW"; Write-Host "download window $LASTEXITCODE"
+          $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          Write-Host "debugger $(Test-Path $cdb)"
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\OrtariaCore'
-          foreach ($n in 'install', 'install-app') {
-            Write-Host "== $n"
-            & $env:SH -NoProfile -Command "irm $base/$n.ps1 | iex; ortaria version"
-            if ($LASTEXITCODE) { exit 1 }
+          foreach ($lang in 'en', 'fr') {
+            $env:ORTARIA_LANG = $lang
+            foreach ($n in 'terminal', 'window') {
+              foreach ($a in '/version', '/quiet') {
+                $p = Start-Process "$t\$n.exe" -ArgumentList $a -Wait -PassThru
+                Write-Host "== $lang $n $a : code $($p.ExitCode)"
+                if ($p.ExitCode -ne 0 -and (Test-Path $cdb)) {
+                  & $cdb -g -G -c '.lastevent;.ecxr;r;kn 40;u @rip-20 L12;lm;q' "$t\$n.exe" $a 2>&1 | Select-Object -Last 130 | Out-String -Width 200 | Write-Host
+                }
+              }
+            }
           }
-          Get-ChildItem $dir | Format-Table Name, Length
-          foreach ($f in 'ortaria.exe', 'ortaria-app.exe') { if (-not (Test-Path (Join-Path $dir $f))) { Write-Host "$f missing"; exit 1 } }
-          Get-ChildItem (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs') -Filter 'OrtariaCore*' | Format-Table Name
-          if ([Environment]::GetEnvironmentVariable('Path', 'User') -notlike "*$dir*") { Write-Host 'not in the PATH'; exit 1 }
-          Write-Host '== doctor'
-          & "$dir\ortaria.exe" doctor
-          Write-Host '== window program stays open'
-          $p = Start-Process "$dir\ortaria-app.exe" -PassThru
-          Start-Sleep 12
-          if ($p.HasExited) { Write-Host "ortaria-app stopped, code $($p.ExitCode)" } else { Write-Host 'ortaria-app runs'; Stop-Process $p -Force }
-          Write-Host '== uninstall'
-          & "$dir\ortaria.exe" uninstall --yes
-          Start-Sleep 8
-          if (Test-Path (Join-Path $dir 'ortaria.exe')) { Write-Host 'still there'; exit 1 }
-          Write-Host 'ALL GOOD'
+          Write-Host '== what was written'
+          Get-ChildItem $dir -ErrorAction SilentlyContinue | Format-Table Name, Length | Out-String | Write-Host
+          Get-ChildItem (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs') -ErrorAction SilentlyContinue | Format-Table Name | Out-String | Write-Host
+          foreach ($n in 'ortaria.exe', 'ortaria-app.exe') {
+            if (Test-Path "$dir\$n") {
+              & "$dir\$n" version 2>&1 | Out-String | Write-Host
+              Write-Host "== $n version : code $LASTEXITCODE"
+            }
+          }
+          if (Test-Path "$dir\ortaria.exe") { & "$dir\ortaria.exe" doctor 2>&1 | Out-String | Write-Host; Write-Host "== doctor : code $LASTEXITCODE" }
+          exit 0
