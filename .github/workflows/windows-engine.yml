@@ -1,0 +1,32 @@
+name: windows engine starts
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+      sum:
+        required: true
+permissions:
+  contents: read
+jobs:
+  start:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: The published archive, without a card and without CUDA
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+          SUM: ${{ inputs.sum }}
+        run: |
+          $z = "$env:RUNNER_TEMP\moteur.zip"
+          curl.exe -fsSL -o $z "https://github.com/OrtariaCore/OrtariaCore/releases/download/$env:TAG/ortaria-moteur-windows-nvidia-x64.zip"
+          if ($LASTEXITCODE) { exit 1 }
+          if ((Get-FileHash $z -Algorithm SHA256).Hash -ne $env:SUM) { Write-Host 'wrong sum'; exit 1 }
+          Expand-Archive $z "$env:RUNNER_TEMP\m"
+          Set-Location "$env:RUNNER_TEMP\m\ortaria-moteur"
+          Get-ChildItem -Recurse -File | Format-Table Length, Name
+          & .\ds4-server.exe --help | Select-Object -First 5
+          Write-Host "ds4-server code $LASTEXITCODE"
+          if ($LASTEXITCODE) { exit 1 }
+          Write-Host 'ENGINE STARTS'
