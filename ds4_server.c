@@ -727,6 +727,9 @@ static void server_inference_lock(server *s);
 static void server_turn_end(server *s);
 static bool server_text_fits(const char *text, char *err, size_t errlen);
 static void server_inference_unlock(server *s);
+static void server_images_enter(server *s);
+static void server_images_leave(server *s);
+static bool server_image_known(server *s, const server_image_input *input, ds4_vision_embedding *out);
 static bool server_encode_image(server *s, const server_image_input *input,
                                 ds4_vision_embedding *out,
                                 char *err, size_t errlen);
@@ -3934,14 +3937,19 @@ static bool request_tokenize_multimodal_prompt(ds4_engine *e, server *s,
 
     bool ok = true;
     server_turn_end(s);                 /* a generation may hold the engine for long: others can prepare meanwhile */
+    bool known = true;                  /* images of the turns before: nothing to wait for */
     server_inference_lock(s);
-    for (size_t i = 0; i < count; i++) {
-        if (!server_encode_image(s, inputs[i], &embeddings[i], err, errlen)) {
-            ok = false;
-            break;
-        }
-    }
+    for (size_t i = 0; i < count && known; i++)
+        known = server_image_known(s, inputs[i], &embeddings[i]);
     server_inference_unlock(s);
+    if (!known) {
+        server_images_enter(s);
+        server_inference_lock(s);
+        for (size_t i = 0; i < count && ok; i++)
+            if (!embeddings[i].data) ok = server_encode_image(s, inputs[i], &embeddings[i], err, errlen);
+        server_inference_unlock(s);
+        server_images_leave(s);
+    }
     if (!ok) goto done;
 
     r->images = xmalloc(count * sizeof(r->images[0]));
@@ -10391,6 +10399,9 @@ struct server {
     int requests;
     bool preparing;
     pthread_cond_t turn_cv;
+    int images_waiting;         /* requests that read an image or wait to; with answering and reading_image under mu */
+    bool answering, reading_image;
+    pthread_cond_t image_cv;
     FILE *trace;
     pthread_mutex_t trace_mu;
     uint64_t trace_seq;
@@ -10404,14 +10415,58 @@ static void server_inference_unlock(server *s) {
     pthread_mutex_unlock(&s->inference_mu);
 }
 
+/* An image is read between two answers, never between two passes of one: the encoder borrows memory of the card that a pass writes in,
+ * and drafts are not under inference_mu.  With batched sessions inference_mu is enough, nothing is borrowed.  The image goes before the
+ * answers that wait. */
+static void server_images_enter(server *s) {
+    if (s->batched_mode) return;
+    pthread_mutex_lock(&s->mu);
+    s->images_waiting++;
+    while (s->answering || s->reading_image) pthread_cond_wait(&s->image_cv, &s->mu);
+    s->reading_image = true;
+    pthread_mutex_unlock(&s->mu);
+}
+
+static void server_images_leave(server *s) {
+    if (s->batched_mode) return;
+    pthread_mutex_lock(&s->mu);
+    s->images_waiting--;
+    s->reading_image = false;
+    pthread_cond_broadcast(&s->image_cv);
+    pthread_mutex_unlock(&s->mu);
+}
+
+static void server_answer_enter(server *s) {
+    pthread_mutex_lock(&s->mu);
+    while (s->images_waiting) pthread_cond_wait(&s->image_cv, &s->mu);
+    s->answering = true;
+    pthread_mutex_unlock(&s->mu);
+}
+
+static void server_answer_leave(server *s) {
+    pthread_mutex_lock(&s->mu);
+    s->answering = false;
+    pthread_cond_broadcast(&s->image_cv);
+    pthread_mutex_unlock(&s->mu);
+}
+
+/* The embeddings kept for the next turns stay within half of what the requests may take, on configurations counted to the last MiB. */
+static size_t server_image_budget(const server *s) {
+    const size_t half = (s->request_memory ? s->request_memory : SERVER_REQUEST_MEMORY) / 2;
+    return half < SERVER_IMAGE_CACHE_BYTES ? half : SERVER_IMAGE_CACHE_BYTES;
+}
+
+static bool server_image_known(server *s, const server_image_input *input, ds4_vision_embedding *out) {
+    if (!server_image_cache_get(&s->image_cache, input, out)) return false;
+    server_log(DS4_LOG_KVCACHE, "ds4-server: vision embedding cache hit");
+    return true;
+}
+
 /* The caller holds inference_mu across cache lookup and encoder execution. */
 static bool server_encode_image(server *s, const server_image_input *input,
                                 ds4_vision_embedding *out,
                                 char *err, size_t errlen) {
-    if (server_image_cache_get(&s->image_cache, input, out)) {
-        server_log(DS4_LOG_KVCACHE, "ds4-server: vision embedding cache hit");
-        return true;
-    }
+    if (server_image_known(s, input, out)) return true;
     if (!ds4_engine_vision_encode_memory(s->engine, input->encoded,
                                          input->encoded_len, out, err, errlen))
         return false;
@@ -10420,7 +10475,7 @@ static bool server_encode_image(server *s, const server_image_input *input,
      * 2560-wide, not 4096; a wrong width over-reads the source in put). */
     server_image_cache_put(&s->image_cache, input, out,
                             (uint32_t)ds4_engine_embd_dim(s->engine),
-                            SERVER_IMAGE_CACHE_BYTES);
+                            server_image_budget(s));
     server_log(DS4_LOG_KVCACHE, "ds4-server: vision embedding encoded; cache=%zu bytes",
                s->image_cache.bytes);
     return true;
@@ -15186,7 +15241,9 @@ static void *worker_main(void *arg) {
     for (;;) {
         job *j = dequeue(s);
         if (!j) break;
+        server_answer_enter(s);
         generate_job(s, &s->slots[0], j);
+        server_answer_leave(s);
         job_complete(j);
         /* Mirror slot_worker_main: the checkpoint may have changed in any way
          * during the job, and the memory-text probe tier plus the staleness
@@ -16412,6 +16469,7 @@ int main(int argc, char **argv) {
     pthread_cond_init(&s.cv, NULL);
     pthread_cond_init(&s.clients_cv, NULL);
     pthread_cond_init(&s.turn_cv, NULL);
+    pthread_cond_init(&s.image_cv, NULL);
     pthread_mutex_init(&s.tool_mu, NULL);
     pthread_mutex_init(&s.kv_mu, NULL);
     pthread_mutexattr_t inference_attr;
@@ -23550,6 +23608,41 @@ static void test_responses_tool_image_output(void) {
     }
 }
 
+typedef struct { server *s; int *on_card, *clash, *done; bool image; } image_turn;
+static void *image_turn_main(void *arg) {
+    image_turn *t = arg;
+    for (int i = 0; i < 200; i++) {
+        if (t->image) server_images_enter(t->s); else server_answer_enter(t->s);
+        if (__atomic_add_fetch(t->on_card, 1, __ATOMIC_SEQ_CST) != 1) __atomic_add_fetch(t->clash, 1, __ATOMIC_SEQ_CST);
+        if (i % 20 == 0) usleep(200);
+        __atomic_sub_fetch(t->on_card, 1, __ATOMIC_SEQ_CST);
+        if (t->image) server_images_leave(t->s); else server_answer_leave(t->s);
+    }
+    __atomic_add_fetch(t->done, 1, __ATOMIC_SEQ_CST);
+    return NULL;
+}
+/* An image borrows the memory an answer writes in: never both at once, nobody waits for ever, and nobody waits alone. */
+static void test_server_images_between_answers(void) {
+    server s = {0};
+    pthread_mutex_init(&s.mu, NULL);
+    pthread_cond_init(&s.image_cv, NULL);
+    int on_card = 0, clash = 0, done = 0;
+    pthread_t th[4];
+    image_turn t[4];
+    for (int i = 0; i < 4; i++) {
+        t[i] = (image_turn){.s = &s, .on_card = &on_card, .clash = &clash, .done = &done, .image = i > 0};
+        TEST_ASSERT(pthread_create(&th[i], NULL, image_turn_main, &t[i]) == 0);
+    }
+    for (int i = 0; i < 4; i++) pthread_join(th[i], NULL);
+    TEST_ASSERT(done == 4 && clash == 0);
+    TEST_ASSERT(s.images_waiting == 0 && !s.answering && !s.reading_image);
+    TEST_ASSERT(server_image_budget(&s) == SERVER_IMAGE_CACHE_BYTES || server_image_budget(&s) == SERVER_REQUEST_MEMORY / 2);
+    s.request_memory = (size_t)128 << 20;
+    TEST_ASSERT(server_image_budget(&s) == (size_t)64 << 20);
+    pthread_cond_destroy(&s.image_cv);
+    pthread_mutex_destroy(&s.mu);
+}
+
 static void test_server_image_embedding_cache(void) {
     server_image_cache cache = {0};
     uint8_t key = 1;
@@ -23793,6 +23886,7 @@ static void ds4_server_unit_tests_run(void) {
     test_anthropic_tool_image_output();
     test_responses_tool_image_output();
     test_server_image_embedding_cache();
+    test_server_images_between_answers();
     test_batched_prefill_round_robin();
     test_mixed_prefill_quantum_option();
     test_server_crowd();
