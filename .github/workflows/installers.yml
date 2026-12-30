@@ -1,0 +1,47 @@
+name: installers
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "release that holds the installers"
+        required: true
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - name: Terminal and window, one command each
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+          SH: ${{ matrix.shell }}
+          ORTARIA_NO_START: "1"
+        run: |
+          $base = "https://github.com/OrtariaCore/OrtariaCore/releases/download/$env:TAG"
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\OrtariaCore'
+          foreach ($n in 'install', 'install-app') {
+            Write-Host "== $n"
+            & $env:SH -NoProfile -Command "irm $base/$n.ps1 | iex; ortaria version"
+            if ($LASTEXITCODE) { exit 1 }
+          }
+          Get-ChildItem $dir | Format-Table Name, Length
+          foreach ($f in 'ortaria.exe', 'ortaria-app.exe') { if (-not (Test-Path (Join-Path $dir $f))) { Write-Host "$f missing"; exit 1 } }
+          Get-ChildItem (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs') -Filter 'OrtariaCore*' | Format-Table Name
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -notlike "*$dir*") { Write-Host 'not in the PATH'; exit 1 }
+          Write-Host '== doctor'
+          & "$dir\ortaria.exe" doctor
+          Write-Host '== window program stays open'
+          $p = Start-Process "$dir\ortaria-app.exe" -PassThru
+          Start-Sleep 12
+          if ($p.HasExited) { Write-Host "ortaria-app stopped, code $($p.ExitCode)" } else { Write-Host 'ortaria-app runs'; Stop-Process $p -Force }
+          Write-Host '== uninstall'
+          & "$dir\ortaria.exe" uninstall --yes
+          Start-Sleep 8
+          if (Test-Path (Join-Path $dir 'ortaria.exe')) { Write-Host 'still there'; exit 1 }
+          Write-Host 'ALL GOOD'
