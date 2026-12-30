@@ -120,8 +120,14 @@ separate encoder, pass the matching `--vision FILE` as described in the
 
 OpenAI chat and Responses accept inline PNG/JPEG data URIs. Anthropic accepts
 base64 image sources. Remote URLs and server-side file paths are rejected.
-Image blocks preserve their order in the request. The limit is 16 images and
-a 64 MiB HTTP body.
+Image blocks preserve their order in the request. The limit is 256 images, and
+an HTTP body of 64 MiB or a sixteenth of `--request-memory-mb`, whichever is
+smaller: 16 MiB with 256, about 12 MB of image files once written in base64.
+
+Without `--batched-session`, an image is read between two answers: it waits for
+the one being written. The server keeps the last images it has read, so the next
+question of a conversation does not read them again. The client still sends them
+with the history, as the API wants; without them it is another conversation.
 
 ## Disk KV cache
 

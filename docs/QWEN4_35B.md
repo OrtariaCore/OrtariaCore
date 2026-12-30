@@ -43,6 +43,22 @@ You can also use `view_image` in `ds4-agent` or send an image to
 loads at startup, even when streaming experts from the SSD on Metal.
 If you supply `--vision FILE`, DwarfStar uses that encoder instead.
 
+### With the packed GSQ-RCO files
+
+These files hold no encoder. It is a file of its own, from the repository the weights come from (Apache-2.0, 861 MiB):
+
+```sh
+hf download ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF mmproj-Qwen4-35B-A3B-BF16.gguf --local-dir models/qwen4
+./scripts/serve-qwen4-auto.sh models/qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf 8080
+```
+
+The script and the launcher take it by themselves when it is beside the model. `VISION=file` gives another place, `VISION=off` leaves images
+out. The encoder stays in its file: nothing of it is on the card before an image, and text keeps its speed and its memory. An image is read
+between two answers, in 176 MiB of the card at most, free or lent by the prompts, on every size of card from 8 GB on. It becomes 1024 tokens
+at most, about one million pixels (`DS4_QWEN4_IMAGE_MAX_TOKENS`); with less room it is read smaller, and the log says so.
+
+### With the Q4 and BF16 files
+
 The filenames are the same as for the original text-only release.
 Rebuild DwarfStar and run your download command again to upgrade.
 The script uses Python 3 and curl to check your existing file and fetch

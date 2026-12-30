@@ -635,6 +635,11 @@ DwarfStar loads it at startup. Use `/read image.png` in the CLI or
 `view_image` in the agent. The [server](SERVER.md#images) accepts images
 with the same GGUF. You can omit `--vision` in all three cases.
 
+The packed GSQ-RCO files need a separate encoder, and so does NemoChonk; their
+launchers find it beside the model. See
+[Qwen4](QWEN4_35B.md#with-the-packed-gsq-rco-files) and
+[NemoChonk](NEMOCHONK.md#with-the-packed-files-iq2_s-and-iq2_xxs).
+
 ### DeepSeek Flash Vision Experimental
 
 Vision Experimental is a different language checkpoint from Flash 0731.

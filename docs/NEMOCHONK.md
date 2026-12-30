@@ -178,6 +178,28 @@ Measured with the text model loaded, 24 GiB VRAM + 24 GiB RAM cap. GPU encoder o
 
 Images larger than 1540 px on the longest side are scaled down (Mistral's limit). For very tall screenshots, split the page into columns first, or small text gets lost.
 
+#### With the packed files (IQ2_S and IQ2_XXS)
+
+`scripts/serve-auto.sh` and the launcher take `mistral5-nano-vision-q8_0.gguf` by themselves when it is beside the model. `VISION=file` gives another place, `VISION=off` leaves images out.
+
+```bash
+hf download OrtariaCore/NemoChonk-Nano-95B-GGUF mistral5-nano-vision-q8_0.gguf --local-dir models/nemochonk
+./scripts/serve-auto.sh models/nemochonk 8080
+```
+
+The encoder stays in its file (1.66 GiB on the disk, read through the file cache). Nothing of it is on the card before an image, and no expert leaves for it. An image is read between two answers, in memory that is free or borrowed for that time: the buffers of the prompts where they share the place of experts, else the end of the expert pool, whose bytes wait in RAM and come back.
+
+An image of 1540 × 1540 needs 560 MiB of the card for that time, 1036 × 1036 needs 426 and 448 × 448 needs 146. Where there is less, the image is read smaller, and the server says so in its log. Longest side of a square image, computed from the settings of each card and **not measured**:
+
+| Free memory on the card | Borrowed from | Square image, at least |
+|---|---|---:|
+| 8 and 12 GB | the buffers of the prompts, 396 MiB in two halves | 840 px |
+| 16 GB, IQ2_S | the buffers of the prompts, twice as large | 1540 px |
+| 16 GB, IQ2_XXS | the experts, up to what the RAM kept for requests leaves | 952 px |
+| 24 and 32 GB | the experts | 1540 px |
+
+The times in the table above were measured with the earlier file and 608 MiB of the encoder kept on the card. With the packed files the encoder is read again for each image, so expect more; not measured yet.
+
 ### 🤖 Lazy mode: let your agent do it
 
 Paste this into Claude Code, Codex, Cursor, OpenCode, Aider or any coding agent:
