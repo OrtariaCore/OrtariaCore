@@ -4,6 +4,8 @@
 #   a folder: the IQ2_S weights from 16 GB of card on, the IQ2_XXS ones below
 #   VRAM_FREE_MIB=n  use this instead of asking the card
 #   DS4_M5_CPU_EXPERTS=8  8 GB behind half the bus of PCIe 4.0 x16: +21 % measured, but other rounding, so other texts
+#   VISION=file|off  image encoder, see serve-256k.sh; default: mistral5-nano-vision-q8_0.gguf beside the model, when it is there.  The settings
+#                    below do not change with it.  Largest image, by what the card can lend for that time: see docs/NEMOCHONK.md
 #   PRINT=1          only says which settings it would take
 #   ALL_OPTIONS=0    24 GB: without the options of the smaller cards (on by default, chosen by the owner: +3 % measured, same texts)
 #   Radeon (RX 6600 to 9070): found when there is no GeForce, see scripts/card.sh; same settings for the same memory, not measured yet.

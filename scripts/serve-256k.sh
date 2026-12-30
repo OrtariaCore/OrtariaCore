@@ -5,6 +5,9 @@
 #   MEMCAP=24G   RAM cap for the server process (cgroup, needs systemd --user); MEMCAP=off to disable
 #   KV_DIR=dir   keep the state of long prompts there (KV_MB, default 8192; 6.5 MB for 1000 tokens), so that they are not read again after a restart.
 #                Each state has the fingerprint of its weights: several models can share the folder, none reads those of another
+#   VISION=file  image encoder; default: mistral5-nano-vision-q8_0.gguf beside the model, when it is there; VISION=off: no images.
+#                It stays in its file: nothing of it is on the card, and text is as without it, until an image comes.  The image is read
+#                between two answers, in memory of the card that is free or borrowed for that time, smaller when there is too little
 #   REQUEST_MB=320   RAM for the requests above 64 KiB, counted in MEMCAP: 16 MiB each at most (N/20), 413 or 503 beyond
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,6 +21,9 @@ engine="${CARD_ENGINE:-}"      # --cuda, or --rocm for a Radeon; given by serve-
 [ -n "$engine" ] || { . "$here/scripts/card.sh"; if card_find 2>/dev/null; then engine=$card_engine; else engine=--cuda; fi; }
 [ -x "$bin" ] || { echo "ds4-server not found: run 'make -j8 cuda CUDA_ARCH=sm_86' first (Radeon: 'make -j8 radeon ROCM_ARCH=gfx1100', with the name of the card: docs/RADEON.md)" >&2; exit 1; }
 [ -f "$model" ] || { echo "model not found: $model" >&2; exit 1; }
+vision="${VISION:-$(dirname "$model")/mistral5-nano-vision-q8_0.gguf}"
+if [ "$vision" = off ] || { [ -z "${VISION:-}" ] && [ ! -f "$vision" ]; }; then vision=
+elif [ ! -f "$vision" ]; then echo "image encoder not found: $vision (VISION=off: without images)" >&2; exit 1; fi
 
 if [ "$engine" = --rocm ]; then
   export LD_LIBRARY_PATH="${ROCM_PATH:-/opt/rocm}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -43,9 +49,10 @@ unset DS4_M5_GDP_WY_TF32   # faster but hurts long-context recall: keep off
 cmd=("$bin" "$engine" -m "$model" -c "$ctx"
      --ssd-streaming --ssd-streaming-cache-experts "$slots"
      --mtp --mtp-draft 2 --host 127.0.0.1 --port "$port" --request-memory-mb "${REQUEST_MB:-320}")
+[ -z "$vision" ] || cmd+=(--vision "$vision")
 [ -z "${KV_DIR:-}" ] || cmd+=(--kv-disk-dir "$KV_DIR" --kv-disk-space-mb "${KV_MB:-8192}" --kv-cache-continued-interval-tokens 32768)
 
-echo "NemoChonk-3090: ctx=$ctx slots=$slots port=$port memcap=$memcap (load takes ~1 min)"
+echo "NemoChonk-3090: ctx=$ctx slots=$slots port=$port memcap=$memcap images=${vision:-no} (load takes ~1 min)"
 if [ "$memcap" != off ] && command -v systemd-run >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
   exec systemd-run --user --scope --quiet -p MemoryMax="$memcap" -p MemorySwapMax=0 "${cmd[@]}"
 else

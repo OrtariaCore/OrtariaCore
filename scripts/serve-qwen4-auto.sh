@@ -4,6 +4,9 @@
 #   VRAM_FREE_MIB=n  use this instead of asking the card
 #   MEMCAP=24G|11G   RAM cap of the server, file cache included (cgroup, needs systemd --user); default: no cap
 #   DRAFT=file       DFlash2 draft (safetensors); default: dflash2.safetensors beside the model; DRAFT=off: none
+#   VISION=file      image encoder; default: mmproj-Qwen4-35B-A3B-BF16.gguf beside the model, when it is there; VISION=off: no images.
+#                    It stays in its file: nothing of it is on the card, and text is as without it, until an image comes.  The image is
+#                    read between two answers, in at most 180 MiB of the card, free or lent by the prompts, on every size of card
 #   DS4_QWEN4_MTP=0|1  with the draft, the predictor of the model (blk.40) proposes too, and the faster one on this text goes on;
 #                    default: 1 on cards of 24 and 16 GB (0.5 GiB of the card, same answers), 0 on 12 and 8 GB
 #                    and with less than 15300 MiB free: it no longer fits beside all the experts.
@@ -86,6 +89,9 @@ export CUDA_DEVICE_MAX_CONNECTIONS="${CUDA_DEVICE_MAX_CONNECTIONS:-32}"   # copi
 profile="${PROFILE:-$here/assets/qwen4-experts.bin}"
 [ ! -f "$profile" ] || export DS4_QWEN4_PROFILE="${DS4_QWEN4_PROFILE:-$profile}"
 draft="${DRAFT:-$(dirname "$model")/dflash2.safetensors}"
+vision="${VISION:-$(dirname "$model")/mmproj-Qwen4-35B-A3B-BF16.gguf}"
+if [ "$vision" = off ] || { [ -z "${VISION:-}" ] && [ ! -f "$vision" ]; }; then vision=
+elif [ ! -f "$vision" ]; then echo "image encoder not found: $vision (VISION=off: without images)" >&2; exit 1; fi
 
 cmd=("${BIN:-$here/ds4-server}" "$card_engine" -m "$model" -c "$ctx" --prefill-chunk "$chunk" --host 127.0.0.1 --port "$port" --request-memory-mb "${REQUEST_MB:-256}")
 if [ "$draft" != off ] && [ -f "$draft" ]; then
@@ -98,7 +104,8 @@ if [ "$draft" != off ] && [ -f "$draft" ]; then
     export DS4_QWEN4_MTP=0
   fi
 else draft=none; fi
+[ -z "$vision" ] || cmd+=(--vision "$vision")
 [ "$ngrams" != ram ] || cmd+=(--ngrams-in-ram)
-echo "Qwen4: $free MiB free on the card, $ram MiB of RAM, context $ctx, prompts by $chunk (lent places: $lend), n-grams: $ngrams (cache: $rows MiB), draft: $draft, predictor: ${DS4_QWEN4_MTP:-0}"
+echo "Qwen4: $free MiB free on the card, $ram MiB of RAM, context $ctx, prompts by $chunk (lent places: $lend), n-grams: $ngrams (cache: $rows MiB), draft: $draft, predictor: ${DS4_QWEN4_MTP:-0}, images: ${vision:-no}"
 if [ "${MEMCAP:-off}" != off ]; then exec systemd-run --user --scope --quiet -p MemoryMax="$MEMCAP" -p MemorySwapMax=0 "${cmd[@]}"; fi
 exec "${cmd[@]}"

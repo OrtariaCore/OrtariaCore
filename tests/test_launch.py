@@ -107,6 +107,8 @@ class Bench:
         for d in ("qwen4", "qwen sans brouillon"):
             for i in (1, 2): self.sparse(f"{m}/{d}/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-0000{i}-of-00002.gguf", 9)
         self.sparse(f"{m}/qwen4/dflash2.safetensors", 9)
+        self.sparse(f"{m}/qwen4/mmproj-Qwen4-35B-A3B-BF16.gguf", 9); self.sparse(f"{m}/nemochonk/mistral5-nano-vision-q8_0.gguf", 9)
+        for d, n in (("sans images", "nano-iq2s-m5r2.gguf"), ("yeux", "encodeur é.gguf")): os.makedirs(f"{m}/{d}"); self.sparse(f"{m}/{d}/{n}", 9)
         for n in ("Muse-Glimmer-1.5-30B-UD-Q4_K_XL", "Muse-Glimmer-1.5-30B-Ortaria-16GB", "Muse-Glimmer-1.5-30B-Ora-2.5bpw", "dflash-Muse-Glimmer-1.5-30B-Q4_K_M", "mmproj-Muse-Glimmer-1.5-30B-INT4"):
             self.sparse(f"{m}/glimmer/{n}.gguf", 9)
 
@@ -170,7 +172,7 @@ def what(out, bench):
 
 
 def cases(bench, n, rng):
-    paths = {"nemochonk": [bench.models + "/nemochonk", bench.models + "/nemochonk/nano-iq2s-m5r2.gguf", bench.models + "/nemochonk/NANO-IQ2_XXS.gguf"], "qwen4": [bench.models + "/qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+    paths = {"nemochonk": [bench.models + "/nemochonk", bench.models + "/nemochonk/nano-iq2s-m5r2.gguf", bench.models + "/nemochonk/NANO-IQ2_XXS.gguf", bench.models + "/sans images/nano-iq2s-m5r2.gguf"], "qwen4": [bench.models + "/qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
              bench.models + "/qwen sans brouillon/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"], "glimmer": [bench.models + "/glimmer"]}
     def one(model, amd, free, path, **kw):
         size = next((t for t in (8176, 10224, 12272, 16303, 20464, 24560, 32607) if t >= free), 33100)
@@ -190,7 +192,7 @@ def cases(bench, n, rng):
             free = rng.choice(FREES) if rng.random() < .7 else rng.randrange(5000, 33000)
             keys = [k for k in OWN[model] if rng.random() < .12]
             c = one(model, rng.random() < .5, free, rng.choice(paths[model]), ram=rng.randrange(8000, 40000), cores=rng.choice([1, 2, 3, 4, 6, 8, 16]), avx2=rng.random() < .8,
-                    bus=rng.choice([0, 0, 4000, 8000, 16000, 19999, 20000, 32000]), gfx=rng.choice(KNOWN), own={k: OWN[model][k] for k in keys},
+                    bus=rng.choice([0, 0, 4000, 8000, 16000, 19999, 20000, 32000]), gfx=rng.choice(KNOWN), own={k: OWN[model][k] for k in keys} | ({"VISION": rng.choice(["off", "", bench.models + "/yeux/encodeur é.gguf", "/none.gguf"])} if model != "glimmer" and rng.random() < .3 else {}),
                     ctx=rng.choice(["", "", "8192", "32768", "65536", "131072", "262144"]))
             if model == "nemochonk" and "MEMCAP" not in keys and rng.random() < .3: c["own"]["MEMCAP"] = rng.choice(["24G", "28G", "16G"])
             if c["amd"] and rng.random() < .1: c["gfx"] = rng.choice(STRANGE)
@@ -245,6 +247,11 @@ def main():
         r = go({"FAKE_CODE": "7"}, **nemo); say("code of the server", r[0] == 7, r)
         hard = ["--", "a b", "", 'x"y', "c:\\dir é\\", 'q\\"', "\\\\\\", "日本", "%PATH%", "a&b|c"]
         r = go(extra=hard, port="8080", ctx="32768", **nemo); say("arguments passed on", [l[4:] for l in r[1].replace("\r", "").splitlines() if l.startswith("arg")][-9:] == hard[1:], r[1])
+        eyes = lambda r: re.findall(r"arg --vision\s+arg (\S.*)", r[1].replace("\r", ""))
+        for m, name in ((nemo, "mistral5-nano-vision-q8_0.gguf"), (qwen, "mmproj-Qwen4-35B-A3B-BF16.gguf")):
+            r = go(**m); say(f"images {m['model']}", len(eyes(r)) == 1 and eyes(r)[0].endswith(name), r)
+            r = go({"VISION": "off"}, **m); say(f"images off {m['model']}", r[0] == 0 and not eyes(r), r)
+            r = go({"VISION": "/none.gguf"}, **m); say(f"images refused {m['model']}", r[0] == 1 and "/none.gguf" in r[2], r)
         r = go(own={"BIN": "/none"}, **nemo); say("no server", r[0] == 1 and "introuvable" in r[2], r)
         r = b.launcher({**plain, **nemo}, wine=a.wine, print_only=True, windows=1); say("--print", r[0] == 0 and "env DS4_M5_POOL_MIB=" in r[1] and "arg --mtp" in r[1], r)
         env = {**b.base(), "FAKE_FREE": "15825", "FAKE_TOTAL": "16303", "DS4_WIN_VRAM_RESERVE_MIB": "0"}      # the card asked through nvidia-smi

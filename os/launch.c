@@ -168,6 +168,15 @@ static const char *amd_refusal(num g) {
 /* What the three have in common on a Radeon. */
 static void amd_env(const facts *f, plan *p) { if (f->amd) keep_or(&p->env, "GPU_MAX_HW_QUEUES", "8"); }
 
+/* The image encoder: VISION, else the file of that name beside the model if it is there; "": none.  0: refused. */
+static int sight(plan *p, const char *model, const char *name, const char **file) {
+    const char *asked = value(&p->env, "VISION");
+    *file = asked ? asked : in(folder_of(model), name);
+    if (!strcmp(*file, "off") || (!asked && file_bytes(*file) < 0)) *file = "";
+    else if (size_of(*file) < 0) return no(p, "Lecture des images : fichier introuvable : %s (VISION=off : sans les images)", *file);
+    return 1;
+}
+
 /* ---- NemoChonk: scripts/serve-auto.sh, then scripts/serve-256k.sh ---- */
 static int kind_in(const char *name, const char *kind) {                     /* IQ2_S or iq2s, apart from other letters and digits */
     char bare[16]; size_t n = 0;
@@ -256,12 +265,15 @@ static int nemochonk(const facts *f, plan *p, const char *bin, const char *model
     char *c = text("%lld", asked);
     args(p, bin, f->amd ? "--rocm" : "--cuda", "-m", model, "-c", c, "--ssd-streaming", "--ssd-streaming-cache-experts", or_else(e, "SLOTS", "6300"),
          "--mtp", "--mtp-draft", "2", "--host", "127.0.0.1", "--port", port ? port : "8080", "--request-memory-mb", value(e, "REQUEST_MB"), (char *)NULL);
+    const char *vision;
+    if (!sight(p, model, "mistral5-nano-vision-q8_0.gguf", &vision)) return 0;
+    if (*vision) args(p, "--vision", vision, (char *)NULL);
     if (value(e, "KV_DIR")) args(p, "--kv-disk-dir", value(e, "KV_DIR"), "--kv-disk-space-mb", or_else(e, "KV_MB", "8192"), "--kv-cache-continued-interval-tokens", "32768", (char *)NULL);
     const num cap = memcap(or_else(e, "MEMCAP", "24G"), 0);
     if (cap < 0) return no(p, "MEMCAP : un nombre de Gio, comme 24G, ou off.");
     if (cap) keep_or_num(e, "DS4_WIN_RAM_CAP_MIB", cap);
-    say(p, "NemoChonk : %lld Mio libres sur la carte, %s Mio d'experts dessus, contexte %lld, doubles en RAM %s Gio%s.", free, value(e, "DS4_M5_POOL_MIB"), asked, value(e, "DS4_M5_SHADOW_GIB"),
-        strcmp(or_else(e, "DS4_M5_CPU_EXPERTS", "0"), "0") ? ", une partie des experts sur le processeur" : "");
+    say(p, "NemoChonk : %lld Mio libres sur la carte, %s Mio d'experts dessus, contexte %lld, doubles en RAM %s Gio%s, images : %s.", free, value(e, "DS4_M5_POOL_MIB"), asked, value(e, "DS4_M5_SHADOW_GIB"),
+        strcmp(or_else(e, "DS4_M5_CPU_EXPERTS", "0"), "0") ? ", une partie des experts sur le processeur" : "", *vision ? file_name(vision) : "non");
     return 1;
 }
 
@@ -317,6 +329,9 @@ static int qwen4(const facts *f, plan *p, const char *bin, const char *model, co
             set(e, "DS4_QWEN4_MTP", "0");
         }
     }
+    const char *vision;
+    if (!sight(p, model, "mmproj-Qwen4-35B-A3B-BF16.gguf", &vision)) return 0;
+    if (*vision) args(p, "--vision", vision, (char *)NULL);
     if (in_ram) args(p, "--ngrams-in-ram", (char *)NULL);
     /* The engine counts the free memory of the card itself, so the reserve has to be in what it leaves (qwen4 in ds4.c: spare_kept, or
      * spare_whole where all the experts are to fit with the predictor).  Without the variable it has both figures, and picks the right one;
@@ -325,7 +340,7 @@ static int qwen4(const facts *f, plan *p, const char *bin, const char *model, co
         const int all = free >= whole && strcmp(or_else(e, "DS4_QWEN4_MTP", "0"), "0");
         keep_or_num(e, "DS4_QWEN4_SPARE_MIB", f->reserve + (f->amd ? all ? 716 : 512 : all ? 204 : 384));
     }
-    say(p, "Qwen4 : %lld Mio libres sur la carte, %lld Mio de RAM, contexte %lld, table des n-grammes %s, brouillon : %s.", free, ram, ctx, in_ram ? "en RAM" : "lue sur le disque", drafts ? file_name(draft) : "aucun");
+    say(p, "Qwen4 : %lld Mio libres sur la carte, %lld Mio de RAM, contexte %lld, table des n-grammes %s, brouillon : %s, images : %s.", free, ram, ctx, in_ram ? "en RAM" : "lue sur le disque", drafts ? file_name(draft) : "aucun", *vision ? file_name(vision) : "non");
     return 1;
 }
 
