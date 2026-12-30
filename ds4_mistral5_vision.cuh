@@ -147,16 +147,16 @@ struct Upload {
 
 template<class T>
 static bool encode(const void *map, const ds4_m5_vit &w, const float *patches,
-                   int width, int height, float *result, T *work) {
+                   int width, int height, float *result, void *const part[3]) {
     constexpr auto dtype = sizeof(T) == 2 ? CUDA_R_16F : CUDA_R_32F;
     const int n = width*height, m = n/4, size = n*D;
     cudaStream_t stream = cuda_decode_stream();
     cublasHandle_t handle = cuda_cublas_for_tier(0);
     // Keep residuals in FP32. The FFN reuses the attention buffers.
     // scratch_rows covers Q,K,V plus X, and one chunk of X,gate,up.
-    float *h = (float *)work;
-    T *x = (T *)(h + size), *q = x+size, *k = q+size, *v = k+size, *scores = v+size;
-    T *weight = x + scratch_rows(n)*D;
+    float *h = (float *)part[0];
+    T *x = (T *)part[1], *q = x+size, *k = q+size, *v = k+size, *scores = v+size;
+    T *weight = (T *)part[2];
     float2 *table = (float2 *)(weight + 4*D*D);
     unsigned char *stage = (unsigned char *)(table + n*64);
     Upload upload;
@@ -252,30 +252,48 @@ static bool encode(const void *map, const ds4_m5_vit &w, const float *patches,
 }
 } // namespace m5vit
 
+static bool m5_vit_fp16(void) {
+    const char *fp16 = getenv("DS4_M5_VISION_FP16");
+    return fp16 && atoi(fp16) != 0;
+}
+extern "C" void ds4_gpu_m5_vit_need(int width, int height, uint64_t bytes[3]) {
+    using namespace m5vit;
+    const uint64_t n = (uint64_t)width*height, one = m5_vit_fp16() ? sizeof(half) : sizeof(float);
+    bytes[0] = n*D*sizeof(float);
+    bytes[1] = (uint64_t)scratch_rows((int)n)*D*one;
+    bytes[2] = 4ull*D*D*one + n*64*sizeof(float2) + 4ull*D*D/32*34;
+}
+
 extern "C" int ds4_gpu_m5_vit_encode(const void *map, const ds4_m5_vit *weights,
-                                     const float *patches, int width, int height, float *embedding) {
+                                     const float *patches, int width, int height, float *embedding, void *const part[3]) {
     using namespace m5vit;
     if (!map || !weights || !patches || !embedding || width < 2 || height < 2 ||
         width > 110 || height > 110 || (width | height) & 1) return 0;
-    size_t n = width*height;
-    const char *fp16 = getenv("DS4_M5_VISION_FP16");
-    bool fast = fp16 && atoi(fp16) != 0;
-    size_t bytes = n*D*sizeof(float) + (scratch_rows(n)*D + 4*D*D)*(fast ? sizeof(half) : sizeof(float))
-                 + n*64*sizeof(float2) + 4*D*D/32*34;
-    void *work = nullptr;
-    if (!cuda_ok(cudaMalloc(&work,bytes), "Mistral 5 vision workspace")) return 0;
+    const bool fast = m5_vit_fp16();
+    uint64_t bytes[3];
+    ds4_gpu_m5_vit_need(width,height,bytes);
+    void *work = nullptr, *at[3];
+    if (part) for (int i = 0; i < 3; i++) at[i] = part[i];
+    else {
+        for (int i = 0; i < 3; i++) bytes[i] = (bytes[i] + 255) & ~255ull;
+        if (!cuda_ok(cudaMalloc(&work,bytes[0]+bytes[1]+bytes[2]), "Mistral 5 vision workspace")) return 0;
+        at[0] = work;
+        at[1] = (char *)at[0] + bytes[0];
+        at[2] = (char *)at[1] + bytes[1];
+    }
     // TF32 rounding in the text handle can amplify through 30 ViT layers.
     cublasHandle_t handle = cuda_cublas_for_tier(0);
     cublasMath_t saved;
     if (!cublas_ok(cublasGetMathMode(handle,&saved), "ViT math mode") ||
         !cublas_ok(cublasSetMathMode(handle,CUBLAS_DEFAULT_MATH), "ViT FP32")) {
-        cudaFree(work);
+        if (work) cudaFree(work);
         return 0;
     }
-    bool ok = fast ? encode(map,*weights,patches,width,height,embedding,(half *)work)
-                   : encode(map,*weights,patches,width,height,embedding,(float *)work);
+    bool ok = fast ? encode<half>(map,*weights,patches,width,height,embedding,at)
+                   : encode<float>(map,*weights,patches,width,height,embedding,at);
     bool restored = cublas_ok(cublasSetMathMode(handle,saved), "ViT restore math mode");
-    return cuda_ok(cudaFree(work), "ViT free") && restored && ok;
+    if (part && !cuda_ok(cudaDeviceSynchronize(), "ViT end")) ok = false;      // nothing of it runs any more when the places go back
+    return (!work || cuda_ok(cudaFree(work), "ViT free")) && restored && ok;
 }
 
 extern "C" int ds4_gpu_m5_vit_pin(const void *start, uint64_t bytes) {

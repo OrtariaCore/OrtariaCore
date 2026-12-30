@@ -66605,6 +66605,7 @@ typedef struct {
     uint8_t        *lend_kind;      /* M5_LEND_* of each, 0: a slot like the others */
     uint32_t       *lend_row;       /* first row of the attention cache it covers, UINT32_MAX: none */
     uint32_t        lend_rows;      /* no lent slot covers a row before this one */
+    uint64_t        lend_at[2], lend_bytes[2];  /* the buffers of the prefill in each half of the pool, one behind the other */
     bool            lent;
     /* Pinned-VRAM MTP fast path (all NE MTP experts contiguous & excluded from LRU -> 1-graph draft) */
     uint32_t        mtp_pin_base;
@@ -66727,6 +66728,7 @@ static bool m5_lend_place(ds4_m5_gpu_graph *g, const m5_lend_buf *b, uint32_t n)
         need += bytes;
         while (at[h] > 0 && off[h][at[h]] > to) at[h]--;
         low[h] = to;
+        if (!b[i].row) { g->lend_at[h] = to; g->lend_bytes[h] = off[h][stop] - to; }
         for (uint32_t s = at[h]; s < stop && off[h][s] < to + b[i].bytes; s++) {
             if (!b[i].row) { kind[s] |= M5_LEND_PREFILL; continue; }
             const uint64_t r = off[h][s] > to ? (off[h][s] - to) / b[i].row : 0u;
@@ -76214,10 +76216,12 @@ static inline float m5_vis_gelu(float x, bool tanh_approx) {
 
 #ifdef DS4_HAS_QWEN4_PACKED
 #define DS4_M5_VIT_CUDA
+static bool g_m5_vision_stream;     /* packed weights */
 static uint64_t m5_vit_cache_size(const ds4_model *vm) {
     const char *mb = getenv("DS4_M5_VISION_CACHE_MB");
     const uint64_t available = vm->size - vm->tensor_data_pos;
-    const uint64_t limit = mb ? strtoull(mb, NULL, 10) : DS4_M5_VISION_CACHE_MIB;
+    /* packed weights: the experts have all of the card, the encoder stays in its file */
+    const uint64_t limit = mb ? strtoull(mb, NULL, 10) : g_m5_vision_stream ? 0u : DS4_M5_VISION_CACHE_MIB;
     return limit > (available >> 20) ? available : limit << 20;
 }
 
@@ -76260,6 +76264,62 @@ static bool m5_vit_cuda_weights(ds4_m5_vit *w, const ds4_mistral5_vision_weights
 }
 #endif
 
+#ifdef DS4_M5_VIT_CUDA
+/* The memory of the card an image is read in, between two answers.  Nothing is kept for it: text has the speed and the memory it has
+ * without images.  In order: what is free, with 128 MiB left; the buffers of the prefill where experts live while writing, and leave
+ * as for a prompt; the end of the expert pool, whose bytes wait in RAM and come back to their place.  False: too large. */
+typedef struct {
+    void *part[3];                  /* NULL: the encoder takes and gives back its memory by itself */
+    ds4_gpu_tensor *pool;           /* saved: `bytes` of it, from `at` */
+    uint8_t *saved;
+    uint64_t at, bytes;
+} m5_vision_work;
+static ds4_m5_gpu_graph *g_m5_vision_graph;
+static uint64_t m5_ram_room(bool *group);
+static bool m5_vision_place(const uint64_t need[3], m5_vision_work *v) {
+    const uint64_t MiB = (uint64_t)1 << 20, left = ds4_gpu_tier_free_vram(0);
+    ds4_m5_gpu_graph *const g = g_m5_vision_graph;
+    uint64_t size[3], total = 0;
+    memset(v, 0, sizeof(*v));
+    for (uint32_t i = 0; i < 3u; i++) total += size[i] = (need[i] + 4095u) & ~4095ull;
+    if (left >= total + 128u * MiB) return true;
+    if (!g || !g->packed || !g->ssd_up_pool || !g->ssd_dn_pool) return left >= total + 16u * MiB;
+    ds4_gpu_tensor *const half[2] = { g->ssd_up_pool, g->ssd_dn_pool };
+    for (uint32_t how = 0; g->lend_n && how < 8u; how++) {       /* bit i: the half of part i */
+        uint64_t used[2] = { 0, 0 }, at[3];
+        for (uint32_t i = 0; i < 3u; i++) { const uint32_t h = how >> i & 1u; at[i] = g->lend_at[h] + used[h]; used[h] += size[i]; }
+        if (used[0] > g->lend_bytes[0] || used[1] > g->lend_bytes[1]) continue;
+        if (!m5_lend_back(g, true, 0)) return false;
+        for (uint32_t i = 0; i < 3u; i++) v->part[i] = (uint8_t *)ds4_gpu_tensor_contents(half[how >> i & 1u]) + at[i];
+        return true;
+    }
+    bool group;
+    const uint32_t h = ds4_gpu_tensor_bytes(half[0]) >= ds4_gpu_tensor_bytes(half[1]) ? 0u : 1u;
+    const uint64_t pool = ds4_gpu_tensor_bytes(half[h]), room = m5_ram_room(&group);
+    if (pool >= total + 4096u && room >= total + 128u * MiB && (v->saved = malloc((size_t)total)) != NULL) {
+        v->pool = half[h];
+        v->at = (pool - total) & ~4095ull;
+        v->bytes = total;
+        if (!ds4_gpu_synchronize() || !ds4_gpu_tensor_read(v->pool, v->at, v->saved, v->bytes)) {
+            free(v->saved);
+            memset(v, 0, sizeof(*v));
+            return false;
+        }
+        uint8_t *to = (uint8_t *)ds4_gpu_tensor_contents(v->pool) + v->at;
+        for (uint32_t i = 0; i < 3u; i++) { v->part[i] = to; to += size[i]; }
+        return true;
+    }
+    return left >= total + 16u * MiB;
+}
+/* False: experts are lost, no answer could be trusted any more. */
+static bool m5_vision_leave(m5_vision_work *v) {
+    const bool ok = !v->saved || (ds4_gpu_synchronize() && ds4_gpu_tensor_write(v->pool, v->at, v->saved, v->bytes));
+    free(v->saved);
+    memset(v, 0, sizeof(*v));
+    return ok;
+}
+#endif
+
 static int mistral5_vision_encode_image(
         bool                               gpu,
         const ds4_model                   *vm,
@@ -76280,19 +76340,47 @@ static int mistral5_vision_encode_image(
     const uint32_t P = vw->patch_size;
     const uint32_t S = vw->spatial_merge_size;
     const uint32_t unit = P * S;
-    uint32_t th = image->height, tw = image->width;
-    const uint32_t max_side = vw->max_image_size;
-    if (th > max_side || tw > max_side) {
-        const double sc = (double)max_side / (double)(th > tw ? th : tw);
-        th = (uint32_t)lround((double)th * sc);
-        tw = (uint32_t)lround((double)tw * sc);
+    uint32_t th, tw, max_side = vw->max_image_size;
+#ifdef DS4_M5_VIT_CUDA
+    ds4_m5_vit weights;
+    m5_vision_work work;
+    memset(&work, 0, sizeof(work));
+    const bool on_card = gpu && !getenv("DS4_M5_VISION_CPU") && m5_vit_cuda_weights(&weights, vw);
+#endif
+    for (;;) {
+        th = image->height;
+        tw = image->width;
+        if (th > max_side || tw > max_side) {
+            const double sc = (double)max_side / (double)(th > tw ? th : tw);
+            th = (uint32_t)lround((double)th * sc);
+            tw = (uint32_t)lround((double)tw * sc);
+        }
+        th = ((th + unit / 2u) / unit) * unit;
+        tw = ((tw + unit / 2u) / unit) * unit;
+        if (th < unit) th = unit;
+        if (tw < unit) tw = unit;
+        if (th > max_side) th = (max_side / unit) * unit;
+        if (tw > max_side) tw = (max_side / unit) * unit;
+#ifdef DS4_M5_VIT_CUDA
+        uint64_t need[3];
+        if (!on_card) break;
+        ds4_gpu_m5_vit_need((int)(tw / P), (int)(th / P), need);
+        if (m5_vision_place(need, &work)) break;
+        const uint32_t side = th > tw ? th : tw, less = side > unit ? side - unit : 0u;      /* the largest that fits */
+        if (less < 392u) {
+            if (err && err_cap) snprintf(err, err_cap, "not enough free memory on the card to read an image (%.0f MiB needed)",
+                                         (double)(need[0] + need[1] + need[2]) / 1048576.0);
+            return 0;
+        }
+        max_side = less;
+#else
+        break;
+#endif
     }
-    th = ((th + unit / 2u) / unit) * unit;
-    tw = ((tw + unit / 2u) / unit) * unit;
-    if (th < unit) th = unit;
-    if (tw < unit) tw = unit;
-    if (th > max_side) th = (max_side / unit) * unit;
-    if (tw > max_side) tw = (max_side / unit) * unit;
+#ifdef DS4_M5_VIT_CUDA
+    if (max_side < vw->max_image_size)
+        fprintf(stderr, "ds4: Mistral 5 vision: image of %ux%u read at %ux%u, for want of room on the card\n", image->width, image->height, tw, th);
+#endif
 
     const uint32_t Hp = th / P, Wp = tw / P;
     const uint32_t Np = Hp * Wp;
@@ -76347,11 +76435,11 @@ static int mistral5_vision_encode_image(
     free(chw);
 
 #ifdef DS4_M5_VIT_CUDA
-    ds4_m5_vit weights;
-    if (gpu && !getenv("DS4_M5_VISION_CPU") && m5_vit_cuda_weights(&weights, vw)) {
+    if (on_card) {
         float *result = xmalloc((size_t)Nm * E * sizeof(float));
-        int ok = ds4_gpu_m5_vit_encode(vm->map, &weights, patches, Wp, Hp, result);
+        int ok = ds4_gpu_m5_vit_encode(vm->map, &weights, patches, Wp, Hp, result, work.part[0] ? work.part : NULL);
         free(patches);
+        if (!m5_vision_leave(&work)) ds4_die("the experts could not come back to the card after an image");
         if (!ok) {
             free(result);
             if (err && err_cap) snprintf(err, err_cap, "Mistral 5 CUDA vision encoding failed");
@@ -77028,6 +77116,9 @@ static void m5_graph_free(ds4_m5_gpu_graph *g) {
     ds4_gpu_tensor_free(g->packed_scr_dn);
     free(g->packed_seed);
     free(g->slot_cls);
+#ifdef DS4_M5_VIT_CUDA
+    if (g_m5_vision_graph == g) g_m5_vision_graph = NULL;
+#endif
     ds4_gpu_tensor_free(g->ssd_up_pool);
     ds4_gpu_tensor_free(g->ssd_dn_pool);
     ds4_gpu_tensor_free(g->ssd_slots_gpu);
@@ -86353,7 +86444,9 @@ static int ds4_engine_open_internal(ds4_engine **out,
 #ifdef DS4_M5_VIT_CUDA
             if (e->vision_kind == DS4_VISION_MISTRAL5) {
                 /* Leave room for the full expert pool and transient ViT activations. */
+                g_m5_vision_stream = e->weights.output && e->weights.output->type >= DS4_TENSOR_PACKED;
                 vision_bytes = m5_vit_cache_size(&e->vision_model);
+                if (!vision_bytes) fprintf(stderr, "ds4: Mistral 5 vision encoder: nothing of it on the card before an image\n");
             }
 #endif
             e->vision_map_ready = !vision_bytes || ds4_gpu_set_aux_model_map_range(
@@ -87775,11 +87868,13 @@ int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx_size) {
         }
         s->m5_graph_ready = true;
 #ifdef DS4_M5_VIT_CUDA
+        g_m5_vision_graph = &s->m5_graph;
         /* Warm after the RAM expert tier has loaded. Its sequential reads
          * would otherwise evict the streamed vision weights before request one. */
         ds4_m5_vit vit;
         if (e->vision_kind == DS4_VISION_MISTRAL5 && e->backend == DS4_BACKEND_CUDA &&
             !getenv("DS4_M5_VISION_CPU") && !getenv("DS4_M5_VISION_NO_WARMUP") &&
+            (m5_vit_cache_size(&e->vision_model) || (getenv("DS4_M5_VISION_PIN") && atoi(getenv("DS4_M5_VISION_PIN")) > 0)) &&
             m5_vit_cuda_weights(&vit, &e->mistral5_vision_weights)) {
             float patches[4 * 588] = {0}, scratch[3072];
             const double t = now_sec();
@@ -87792,7 +87887,7 @@ int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx_size) {
                     fprintf(stderr, "ds4: Mistral 5 vision pinned %.2f GiB\n", ds4_bytes_to_gib(vm->size - offset));
                 }
             }
-            if (!ds4_gpu_m5_vit_encode(e->vision_model.map, &vit, patches, 2, 2, scratch)) {
+            if (!ds4_gpu_m5_vit_encode(e->vision_model.map, &vit, patches, 2, 2, scratch, NULL)) {
                 fprintf(stderr, "ds4: Mistral 5 CUDA vision warmup failed\n");
                 ds4_session_free(s);
                 return 1;

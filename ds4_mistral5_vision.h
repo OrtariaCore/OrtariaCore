@@ -18,8 +18,11 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* The workspace is in three parts, each at a multiple of 256 bytes: their sizes, and where they are on the card (NULL: allocated for the
+ * time of the image). */
+void ds4_gpu_m5_vit_need(int width, int height, uint64_t bytes[3]);
 int ds4_gpu_m5_vit_encode(const void *map, const ds4_m5_vit *weights,
-                          const float *patches, int width, int height, float *embedding);
+                          const float *patches, int width, int height, float *embedding, void *const part[3]);
 int ds4_gpu_m5_vit_pin(const void *start, uint64_t bytes);
 #ifdef __cplusplus
 }
