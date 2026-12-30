@@ -80,12 +80,12 @@ template <int TY> GL_HD void gl_low_pack_pos(const uint8_t *b0, const uint8_t *b
                 const uint32_t v = gl_low_number<TY>(b, s, (TY == GL_3S ? 4 : 2)*h + p);
                 w[at >> 5] |= v << (at & 31);
                 if ((at & 31) + T::BITS > 32) w[((at >> 5) + 1) % T::W] |= v >> (32 - (at & 31));
-            } else for (int i = 0; i < 4; ++i) {               // value j of the sub-block
+            } else { for (int i = 0; i < 4; ++i) {               // value j of the sub-block
                 const int j = 16*h + 4*p + i;
                 const uint32_t v = T::MINS ? (uint32_t)b[(TY == GL_Q5K ? 48 : 16) + 32*(s >> 1) + j] >> 4*(s & 1) : (uint32_t)b[8 + 16*s + (j & 15)] >> (j & 16 ? 4 : 0);
                 w[4*(s >> 1) + 2*r + h] |= (v & 15) << (8*i + 4*(s & 1));
                 if (TY == GL_Q5K) w[16 + (s >> 1)] |= (uint32_t)((b[16 + j] >> s) & 1) << (16*(s & 1) + 8*r + 4*h + i);
-            }
+            } }
         }
     }
     const int pos = g*(T::POS/8) + p;
