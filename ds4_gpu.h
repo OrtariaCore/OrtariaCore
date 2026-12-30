@@ -4029,6 +4029,10 @@ int ds4_gpu_qwen4_gdn_front_tensor(
 int ds4_gpu_qwen4_vision_encode(float *out, const float *patches, const float *pos_embed, uint32_t n_patches,
                                 uint32_t grid_w, const void *model_map, uint64_t model_size,
                                 const ds4_qwen4_vision_weights *w);
+/* CUDA and ROCm: the same without the encoder on the card, see ds4_qwen4_cuda.cuh.  _work: the bytes it needs for n_patches. */
+uint64_t ds4_gpu_qwen4_vision_work(uint32_t n_patches, const ds4_qwen4_vision_weights *w);
+int ds4_gpu_qwen4_vision_stream(float *out, const float *patches, const float *pos_embed, uint32_t n_patches, uint32_t grid_w,
+                                const void *map, uint64_t size, const ds4_qwen4_vision_weights *w, void *work, uint64_t work_bytes);
 /* Dense GEMM (f32/f16/q8_0 rows, 32x32 tiles) and the batched hc mix pieces. */
 int ds4_gpu_qwen4_dense_mm_tensor(
         ds4_gpu_tensor *out, const ds4_gpu_tensor *x,

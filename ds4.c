@@ -8592,13 +8592,37 @@ static uint32_t qwen4_vision_max_tokens(void) {
     return v >= 64 && v <= 16383 ? (uint32_t)v : 1024u;   /* 4 patches per token, < 65536 patches */
 }
 
+#ifdef DS4_HAS_QWEN4_PACKED
+static bool qwen4_vision_place(uint64_t need, void **work, uint64_t *bytes);
+#endif
 /* preprocess + encode one image with the bound mmproj; out gets malloc'd
  * [tokens][n_out] embeddings */
 static int qwen4_vision_encode_image(const ds4_model *vm, const ds4_qwen4_vision_weights *w, const ds4_image *image,
                                      uint32_t min_tokens, uint32_t max_tokens, float **out, ds4_image_patches *patches,
                                      char *error, size_t error_cap) {
     *out = NULL;
+#ifdef DS4_HAS_QWEN4_PACKED
+    /* Packed weights: the encoder stays in its file, and an image is read in memory of the card borrowed for that time.
+     * Where there is too little of it the image is read smaller. */
+    const bool stream = g_qwen4_packed || getenv("DS4_QWEN4_VISION_STREAM") != NULL;
+    void *work = NULL;
+    uint64_t work_bytes = 0;
+    for (;;) {
+        if (!ds4_image_preprocess_qwen4(patches, image, min_tokens, max_tokens, error, error_cap)) return 0;
+        const uint64_t need = ds4_gpu_qwen4_vision_work(patches->patch_count, w);
+        if (!stream || qwen4_vision_place(need, &work, &work_bytes)) break;
+        const uint32_t tokens = patches->image_token_count, fewer = tokens / 4u * 3u;
+        ds4_image_patches_free(patches);
+        if (fewer < 192u || fewer < min_tokens) {
+            if (error && error_cap) snprintf(error, error_cap, "not enough free memory on the card to read an image (%.0f MiB needed)", (double)need / 1048576.0);
+            return 0;
+        }
+        fprintf(stderr, "ds4: Qwen4 vision: no room on the card for an image of %u tokens, read with %u at most\n", tokens, fewer);
+        max_tokens = fewer;
+    }
+#else
     if (!ds4_image_preprocess_qwen4(patches, image, min_tokens, max_tokens, error, error_cap)) return 0;
+#endif
     const uint64_t n = patches->patch_count;
     float *pos = malloc((size_t)n * w->n_embd * sizeof(float));
     float *emb = malloc((size_t)patches->image_token_count * w->n_out * sizeof(float));
@@ -8606,6 +8630,15 @@ static int qwen4_vision_encode_image(const ds4_model *vm, const ds4_qwen4_vision
     if (ok) {
         qwen4_vision_pos_embed((const float *)((const char *)vm->map + w->pos_embd), w->n_pos_side, w->n_embd,
                                patches->grid_height, patches->grid_width, pos);
+#ifdef DS4_HAS_QWEN4_PACKED
+        if (stream) {
+            const double start = now_sec();
+            ok = ds4_gpu_qwen4_vision_stream(emb, patches->patches, pos, patches->patch_count, patches->grid_width,
+                                             vm->map, vm->size, w, work, work_bytes);
+            if (ok) fprintf(stderr, "ds4: Qwen4 vision: %ux%u, %u tokens in %.0f ms (%s)\n", image->width, image->height,
+                            patches->image_token_count, (now_sec() - start) * 1000.0, work ? "in the place of the prompts" : "in free memory of the card");
+        } else
+#endif
         ok = ds4_gpu_qwen4_vision_encode(emb, patches->patches, pos, patches->patch_count, patches->grid_width,
                                          vm->map, vm->size, w);
     }
@@ -62058,10 +62091,14 @@ static void qwen4_proposals_forget(ds4_qwen4_gpu_graph *g);
 static void qwen4_mtpq_take(ds4_qwen4_gpu_graph *g, const ds4_model *m, const ds4_weights *w, const int *tokens, uint32_t pos0, uint32_t T);
 static void qwen4_mtp_report(void);
 #endif
+#ifdef DS4_HAS_QWEN4_PACKED
+static ds4_qwen4_gpu_graph *g_qwen4_vision_graph;    /* the one whose scratch may serve to read an image, see qwen4_vision_place() */
+#endif
 static void qwen4_graph_free(ds4_qwen4_gpu_graph *g) {
     if (!g) return;
 #ifdef DS4_HAS_QWEN4_PACKED
     if (g->lent) qwen4_scratch_trade(g);
+    if (g_qwen4_vision_graph == g) g_qwen4_vision_graph = NULL;
 #endif
 #if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD) && !defined(DS4_NO_GPU)
     /* Replays retain the addresses of the session's recurrent state. */
@@ -62209,6 +62246,9 @@ static void qwen4_graph_transfer_scratch(ds4_qwen4_gpu_graph *dst, ds4_qwen4_gpu
     src->scratch_base = NULL;
     dst->owns_scratch = true;
     src->owns_scratch = false;
+#ifdef DS4_HAS_QWEN4_PACKED
+    if (g_qwen4_vision_graph == src) g_qwen4_vision_graph = NULL;     /* several sessions: one may be between two chunks */
+#endif
 }
 
 static uint64_t qwen4_graph_scratch_bytes(const ds4_qwen4_gpu_graph *g) {
@@ -62460,6 +62500,29 @@ static bool qwen4_scratch_for(ds4_qwen4_gpu_graph *g, uint32_t T) {
     qwen4_scratch_trade(g);
     return true;
 }
+
+/* The memory of the card an image is read in, between two answers: nothing is kept for it, so that text has the speed and the
+ * memory it has without images.  In order: what is free, with 128 MiB left; the places lent to the prompts, whose experts leave as they
+ * do for a prompt and come back with the first decoded pass; the scratch of the graph, which holds nothing between two passes;
+ * what is free, to the last MiB.  *work NULL: the encoder takes it and gives it back by itself.  False: too large. */
+static bool qwen4_vision_place(uint64_t need, void **work, uint64_t *bytes) {
+    const uint64_t MiB = (uint64_t)1 << 20, left = ds4_gpu_tier_free_vram(0);
+    const ds4_qwen4_gpu_graph *const g = g_qwen4_vision_graph;
+    *work = NULL;
+    *bytes = 0;
+    if (left >= need + 128u * MiB) return true;
+    if (g && g_qwen4_lends) {
+        uint64_t lent = 0;
+        void *const p = qx_lent(&lent);
+        if (p && lent >= need && qx_lend()) { *work = p; *bytes = lent; return true; }
+    }
+    if (g && g->scratch_base && ds4_gpu_tensor_bytes(g->scratch_base) >= need) {
+        *work = ds4_gpu_tensor_contents(g->scratch_base);
+        *bytes = ds4_gpu_tensor_bytes(g->scratch_base);
+        return *work != NULL;
+    }
+    return left >= need + 16u * MiB;
+}
 #endif
 
 /* shared borrows the engine arena for the transients; NULL allocates private
@@ -62626,6 +62689,9 @@ private_state:
         qwen4_graph_free(g);
         return false;
     }
+#ifdef DS4_HAS_QWEN4_PACKED
+    if (g_qwen4_packed && !shared) g_qwen4_vision_graph = g;
+#endif
     return true;
 }
 
@@ -86277,6 +86343,13 @@ static int ds4_engine_open_internal(ds4_engine **out,
                     e->vision_model.max_tensor_bytes) != 0;
 #else
             uint64_t vision_bytes = e->vision_model.size - e->vision_model.tensor_data_pos;
+#ifdef DS4_HAS_QWEN4_PACKED
+            if (e->vision_kind == DS4_VISION_QWEN4 && g_qwen4_packed) {
+                vision_bytes = 0;       /* qwen4_vision_encode_image() reads it from its file */
+                fprintf(stderr, "ds4: Qwen4 vision encoder: %.0f MiB, nothing of it on the card before an image\n",
+                        (double)(e->vision_model.size - e->vision_model.tensor_data_pos) / 1048576.0);
+            }
+#endif
 #ifdef DS4_M5_VIT_CUDA
             if (e->vision_kind == DS4_VISION_MISTRAL5) {
                 /* Leave room for the full expert pool and transient ViT activations. */
@@ -87105,8 +87178,12 @@ int ds4_qwen4_vision_dump(const char *vision_path, const char *image_path, const
         model_close(&vm);
         return 0;
     }
-    int ok = ds4_gpu_init() && ds4_gpu_set_model_map_range(vm.map, vm.size, vm.tensor_data_pos,
-                                                          vm.size - vm.tensor_data_pos, vm.max_tensor_bytes);
+    int ok = ds4_gpu_init() != 0;
+#ifdef DS4_HAS_QWEN4_PACKED
+    if (!getenv("DS4_QWEN4_VISION_STREAM"))      /* set: the way of the packed weights, nothing on the card; both must agree */
+#endif
+    ok = ok && ds4_gpu_set_model_map_range(vm.map, vm.size, vm.tensor_data_pos,
+                                           vm.size - vm.tensor_data_pos, vm.max_tensor_bytes);
     float *emb = NULL;
     ds4_image_patches patches = {0};
     if (ok) ok = qwen4_vision_encode_image(&vm, &w, &image, min_image_tokens, max_image_tokens, &emb, &patches,

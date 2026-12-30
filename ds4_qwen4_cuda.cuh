@@ -3836,6 +3836,117 @@ extern "C" int ds4_gpu_qwen4_vision_encode(float *out, const float *patches, con
     return ok;
 }
 
+/* The same encoder with nothing of it kept on the card: each matrix comes from the file when it is needed, by parts, into a workspace
+ * of 8 rows of n_embd a patch and two stages.  `work`: a region of the card free for that time, NULL: allocated here and given back. */
+static const uint64_t VIS_STAGE = (uint64_t)16 << 20, VIS_VECTORS = (uint64_t)64 << 10;
+extern "C" uint64_t ds4_gpu_qwen4_vision_work(uint32_t N, const ds4_qwen4_vision_weights *w) {
+    using namespace qwen4_cuda;
+    return w ? (uint64_t)N*w->n_embd*8*4 + 2*VIS_STAGE + VIS_VECTORS + 256 : 0;
+}
+extern "C" int ds4_gpu_qwen4_vision_stream(float *out, const float *patches, const float *pos_embed,
+        uint32_t N, uint32_t grid_w, const void *map, uint64_t size, const ds4_qwen4_vision_weights *w,
+        void *work, uint64_t work_bytes) {
+    using namespace qwen4_cuda;
+    if (!out || !patches || !pos_embed || !w || !map || !N || N > 65535 || ds4_gpu_commands_active()) return 0;
+    const unsigned E = w->n_embd, FF = w->n_ff, H = w->n_head, D = H ? E/H : 0;
+    const unsigned P = w->n_patch, M = w->n_merge, O = w->n_out;
+    if (M != 2 || !grid_w || grid_w%M || N%grid_w || (N/grid_w)%M ||
+        (D != 64 && D != 72) || H*D != E || !FF || !O || !P || P > 32 || E%32) return 0;
+    const unsigned IP = 3*P*P, ME = E*M*M, merged = N/(M*M);
+    const uint64_t need = ds4_gpu_qwen4_vision_work(N,w), unit = (uint64_t)N*E;
+    if (IP > E || FF > 6*E || O > ME || 3*(uint64_t)E*4 > VIS_VECTORS/4 || (uint64_t)ME*4 > VIS_VECTORS/4) return 0;
+    void *own = NULL;
+    if (!work) {
+        if (cudaMalloc(&own,need) != cudaSuccess) {
+            (void)cudaGetLastError();
+            fprintf(stderr, "ds4: Qwen4 vision: %.0f MiB of the card needed for the time of an image\n", (double)need/1048576.0);
+            return 0;
+        }
+        work = own;
+        work_bytes = need;
+    }
+    if (!cuda_ok(cudaDeviceSynchronize(),"Qwen4 vision start") || work_bytes < need) { if (own) (void)cudaFree(own); return 0; }
+    float *const x = (float *)(((uintptr_t)work + 255) & ~(uintptr_t)255);
+    float *const tmp = x + unit, *const z = tmp + unit;      /* z: 6 units, for what lives between two of the lines below */
+    char *const raw = (char *)(z + 6*unit), *const wide = raw + VIS_STAGE, *const vectors = wide + VIS_STAGE;
+    unsigned turn = 0;
+    cudaStream_t stream = cuda_decode_stream();
+    /* The stream runs in order: a place is written again only behind the kernels that read it. */
+    auto up = [&](void *dst, uint64_t off, uint64_t bytes) {
+        return off <= size && bytes <= size - off &&
+               cuda_ok(cudaMemcpyAsync(dst,(const char *)map+off,bytes,cudaMemcpyHostToDevice,stream),"Qwen4 vision weights");
+    };
+    auto vec = [&](uint64_t off, unsigned n) -> const float * {
+        float *const dst = (float *)(vectors + (turn++ % 4)*(VIS_VECTORS/4));
+        return up(dst,off,(uint64_t)n*4) ? dst : NULL;
+    };
+    auto mm = [&](float *dst, const float *src, uint64_t off, unsigned type, unsigned rows, unsigned K, unsigned cols) {
+        const uint64_t rb = row_bytes(type,K), widest = std::max(rb,(uint64_t)K*4);
+        const unsigned tile = rb ? (unsigned)std::min((uint64_t)cols,VIS_STAGE/widest) : 0;
+        const float alpha = 1, beta = 0;
+        if (!tile) return 0;
+        for (unsigned r = 0; r < cols; r += tile) {
+            const unsigned n = std::min(tile,cols-r);
+            if (!up(type ? raw : wide,off + (uint64_t)r*rb,(uint64_t)n*rb)) return 0;
+#define QWEN_UNPACK(TYPE) case TYPE: unpack<TYPE><<<((uint64_t)n*K+255)/256,256,0,stream>>>((float *)wide,raw,K,n,rb); break
+            switch (type) {
+            case 0: break;
+            QWEN_UNPACK(1); QWEN_UNPACK(8); QWEN_UNPACK(30);
+            default: return 0;
+            }
+#undef QWEN_UNPACK
+            if (!launched() || !cublas_ok(cublasGemmEx(cuda_cublas_for_tier(0),CUBLAS_OP_T,CUBLAS_OP_N,
+                    n,rows,K,&alpha,wide,CUDA_R_32F,K,src,CUDA_R_32F,K,&beta,dst+r,CUDA_R_32F,cols,
+                    CUBLAS_COMPUTE_32F_PEDANTIC,CUBLAS_GEMM_DEFAULT),"Qwen4 vision projection")) return 0;
+        }
+        return 1;
+    };
+    auto norm = [&](float *dst, const float *src, uint64_t wo, uint64_t bo) {
+        const float *wgt = vec(wo,E), *bias = vec(bo,E);
+        if (!wgt || !bias) return 0;
+        vis_norm<<<N,256,0,stream>>>(dst,src,wgt,bias,E,w->eps);
+        return launched();
+    };
+    auto add = [&](float *dst, const float *src, uint64_t bo, unsigned rows, unsigned width, unsigned mode) {
+        const float *bias = vec(bo,width);
+        if (!bias) return 0;
+        vis_add<<<((uint64_t)rows*width+255)/256,256,0,stream>>>(dst,src,bias,rows,width,mode);
+        return launched();
+    };
+    bool ok = false;
+    do {
+        float *const a0 = z + unit, *const a1 = a0 + unit, *const pos = a1 + unit;
+        if (!cuda_ok(cudaMemcpyAsync(z,patches,(uint64_t)N*IP*4,cudaMemcpyHostToDevice,stream),"Qwen4 vision patches") ||
+            !cuda_ok(cudaMemcpyAsync(pos,pos_embed,unit*4,cudaMemcpyHostToDevice,stream),"Qwen4 vision positions") ||
+            !mm(a0,z,w->patch_w0,w->patch_type,N,IP,E) || !mm(a1,z,w->patch_w1,w->patch_type,N,IP,E)) break;
+        const float *pb = vec(w->patch_b,E);
+        if (!pb) break;
+        vis_patch<<<(unit+255)/256,256,0,stream>>>(x,a0,a1,pb,pos,N,E);
+        ok = launched();
+        for (unsigned l = 0; ok && l < DS4_QWEN4_VISION_LAYERS; l++) {
+            const auto &lw = w->layer[l];
+            float *const q = z + 3*unit, *const k = q + unit, *const v = k + unit;
+            const float *qb = NULL;
+            ok = norm(tmp,x,lw.ln1_w,lw.ln1_b) && mm(z,tmp,lw.qkv_w,lw.qkv_type,N,E,3*E) && (qb = vec(lw.qkv_b,3*E));
+            if (!ok) break;
+            vis_qkv<<<N,256,0,stream>>>(q,k,v,z,qb,H,D,grid_w);
+            vis_attention<<<dim3(N,H),32,0,stream>>>(z,q,k,v,N,H,D);
+            ok = launched() && mm(tmp,z,lw.out_w,lw.out_type,N,E,E) && add(x,tmp,lw.out_b,N,E,2) &&
+                 norm(tmp,x,lw.ln2_w,lw.ln2_b) && mm(z,tmp,lw.up_w,lw.up_type,N,E,FF) &&
+                 add(z,NULL,lw.up_b,N,FF,0) && mm(tmp,z,lw.down_w,lw.down_type,N,FF,E) &&
+                 add(x,tmp,lw.down_b,N,E,2);
+        }
+        float *const res = z + unit;
+        ok = ok && norm(tmp,x,w->post_ln_w,w->post_ln_b) && mm(z,tmp,w->mm0_w,w->mm0_type,merged,ME,ME) &&
+             add(z,NULL,w->mm0_b,merged,ME,1) && mm(res,z,w->mm2_w,w->mm2_type,merged,ME,O) &&
+             add(res,NULL,w->mm2_b,merged,O,2) &&
+             cuda_ok(cudaMemcpyAsync(out,res,(uint64_t)merged*O*4,cudaMemcpyDeviceToHost,stream),"Qwen4 vision result");
+    } while (false);
+    ok = cuda_ok(cudaDeviceSynchronize(),"Qwen4 vision end") && ok;      /* nothing of it runs any more when the region goes back */
+    if (own) ok = cuda_ok(cudaFree(own),"Qwen4 vision free") && ok;
+    return ok;
+}
+
 extern "C" int ds4_gpu_qwen4_attn_decode_tensor(ds4_gpu_tensor *out, const ds4_gpu_tensor *q,
         const ds4_gpu_tensor *gate, const ds4_gpu_tensor *kc, const ds4_gpu_tensor *vc,
         const ds4_gpu_tensor *sel, const ds4_gpu_tensor *count, ds4_gpu_tensor *partial,
