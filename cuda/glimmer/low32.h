@@ -84,7 +84,7 @@ GL_HD uint32_t gl_odd(uint32_t k) {                                // 7 signs: t
 #ifdef __CUDA_ARCH__
     return (k & 127u) | (__popc(k & 127u) & 1) << 7;
 #else
-    return (k & 127u) | (uint32_t)__builtin_parity(k & 127u) << 7;
+    return (k & 127u) | ((0x6996u >> (((k & 127u) ^ (k & 127u) >> 4) & 15u)) & 1u) << 7;
 #endif
 }
 GL_HD uint32_t gl_flip(uint32_t v, uint32_t f) { return (v ^ f) + (f & 0x01010101u); }    // bytes v > 0, negated where f is 0xFF
