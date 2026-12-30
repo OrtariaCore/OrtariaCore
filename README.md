@@ -18,10 +18,16 @@ The uncensored files answer requests that the original refuses, harmful ones inc
 
 The application looks at your card, advises a model, downloads it and starts it.
 
+[![Download for Windows](https://img.shields.io/badge/Download_for_Windows-002FA7?style=for-the-badge)](https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/OrtariaCore-Windows.exe) [![Terminal version for Windows](https://img.shields.io/badge/Terminal_version_for_Windows-060608?style=for-the-badge)](https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/OrtariaCore-Terminal-Windows.exe)
+
+Open the file, and OrtariaCore installs itself for your account, without administrator rights. The files are not signed yet, so Windows may show a warning. **Windows is a test version: its engine has never run on a graphics card there.**
+
+Or with one command:
+
 | | Terminal | Window |
 |---|---|---|
-| Linux | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.2.0/install.sh \| sh` | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.2.0/install-app.sh \| sh` |
-| Windows, PowerShell | `irm https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.2.0/install.ps1 \| iex` | `irm https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.2.0/install-app.ps1 \| iex` |
+| Linux | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install.sh \| sh` | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install-app.sh \| sh` |
+| Windows, PowerShell | `irm https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install.ps1 \| iex` | `irm https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install-app.ps1 \| iex` |
 
 ## What works today
 
