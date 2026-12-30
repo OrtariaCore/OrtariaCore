@@ -1,3 +1,15 @@
+# OrtariaCore
+
+A local AI engine for Qwen4, NemoChonk and Muse Glimmer, with an OpenAI-compatible API.
+
+- **Engine, ready to run:** [Linux x86-64, GeForce RTX 3000, 4000 and 5000](https://github.com/OrtariaCore/OrtariaCore/releases/tag/moteur-1.0.0). NVIDIA driver 580 or newer.
+- **Models:** [Qwen4](https://huggingface.co/OrtariaCore/Qwen4-35B-A3B-GGUF), [Muse Glimmer](https://huggingface.co/OrtariaCore/Glimmer-1.5-30B-GGUF), and NemoChonk below.
+- **Windows and Radeon:** the code is here, but it has never run on a real Windows PC or a real Radeon card.
+
+The rest of this page is about NemoChonk on an RTX 3090.
+
+---
+
 <div align="center">
 
 # 🐟 NemoChonk-3090
