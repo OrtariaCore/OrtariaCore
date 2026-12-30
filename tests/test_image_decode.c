@@ -73,6 +73,21 @@ static int check_jpeg_sos_rejected(uint8_t ss, uint8_t se) {
     return 1;
 }
 
+/* The size read in the head, and the refusal of a size nobody should have to decode. */
+static int check_size(void) {
+    static const uint8_t png[33] = {0x89,'P','N','G',0x0d,0x0a,0x1a,0x0a, 0,0,0,13,'I','H','D','R', 0,0,0x4e,0x20, 0,0,0x4e,0x20, 8,2,0,0,0, 0,0,0,0};
+    static const uint8_t jpeg[] = {0xff,0xd8, 0xff,0xe0,0,4,1,2, 0xff,0xff,0xc2,0,11,8, 0x12,0x34, 0x01,0x02, 1,1,0x11,0};
+    uint32_t w = 0, h = 0;
+    uint64_t memory = 0;
+    char error[160] = {0};
+    ds4_image image;
+    if (!ds4_image_size_memory(png, sizeof(png), &w, &h, &memory) || w != 20000 || h != 20000 || memory < (uint64_t)w * h * 9) return 0;
+    if (ds4_image_decode_memory(&image, png, sizeof(png), error, sizeof(error)) || !strstr(error, "20000x20000")) return 0;
+    if (!ds4_image_size_memory(jpeg, sizeof(jpeg), &w, &h, &memory) || w != 0x0102 || h != 0x1234) return 0;
+    for (size_t n = 0; n < sizeof(jpeg); n++) (void)ds4_image_size_memory(jpeg, n, &w, &h, &memory);
+    return !ds4_image_size_memory(png, 32, &w, &h, &memory) && !ds4_image_size_memory((const uint8_t *)"text", 4, &w, &h, &memory);
+}
+
 int main(void) {
     /* 24x16 grayscale progressive JPEG. Unpatched Iris yields different
      * pixels; patched decode matches libjpeg-turbo djpeg bit-exactly. */
@@ -93,5 +108,6 @@ int main(void) {
         return 1;
     /* DC scans must have Se == 0. */
     if (!check_jpeg_sos_rejected(0, 5)) return 1;
+    if (!check_size()) { fprintf(stderr, "the size in the head of a file is badly read\n"); return 1; }
     return 0;
 }

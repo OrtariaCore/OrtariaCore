@@ -232,6 +232,33 @@ static int ds4_oriented_rgb(
     return 1;
 }
 
+int ds4_image_size_memory(const uint8_t *p, size_t n, uint32_t *width, uint32_t *height, uint64_t *memory) {
+    uint32_t w = 0, h = 0, each = 0;
+    if (p && n >= 33 && memcmp(p, "\x89PNG\r\n\x1a\n", 8) == 0 && memcmp(p + 12, "IHDR", 4) == 0) {
+        w = ds4_exif_u32(p + 16, 0);
+        h = ds4_exif_u32(p + 20, 0);
+        each = 12;      /* bytes a pixel: the rows, four channels, RGB */
+    } else if (p && n >= 2 && p[0] == 0xff && p[1] == 0xd8) {
+        for (size_t at = 2; at + 4 <= n && p[at] == 0xff && !each;) {
+            const uint8_t marker = p[at + 1];
+            if (marker == 0xff) { at++; continue; }
+            if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { at += 2; continue; }
+            if (marker == 0xda || marker == 0xd9) break;
+            if ((marker == 0xc0 || marker == 0xc1 || marker == 0xc2) && at + 9 <= n) {
+                h = ds4_exif_u16(p + at + 5, 0);
+                w = ds4_exif_u16(p + at + 7, 0);
+                each = marker == 0xc2 ? 16 : 10;      /* three planes, RGB twice; progressive: two bytes a coefficient besides */
+            }
+            at += 2u + (size_t)ds4_exif_u16(p + at + 2, 0);
+        }
+    }
+    if (!w || !h) return 0;
+    *width = w;
+    *height = h;
+    *memory = (uint64_t)w * h * each + n;
+    return 1;
+}
+
 int ds4_image_decode_memory(
         ds4_image *out,
         const uint8_t *encoded,
@@ -242,6 +269,14 @@ int ds4_image_decode_memory(
     memset(out, 0, sizeof(*out));
     if (!encoded || encoded_len == 0 || encoded_len > DS4_IMAGE_MAX_ENCODED_BYTES) {
         ds4_image_error(error, error_cap, "image is empty or exceeds the 64 MiB encoded limit");
+        return 0;
+    }
+    uint32_t width, height;
+    uint64_t memory;
+    if (ds4_image_size_memory(encoded, encoded_len, &width, &height, &memory) &&
+        (width > DS4_IMAGE_MAX_DIMENSION || height > DS4_IMAGE_MAX_DIMENSION || (uint64_t)width * height > DS4_IMAGE_MAX_PIXELS)) {
+        if (error && error_cap)
+            snprintf(error, error_cap, "image too large: %ux%u; at most %u pixels a side and 64 Mi pixels in all", width, height, DS4_IMAGE_MAX_DIMENSION);
         return 0;
     }
 

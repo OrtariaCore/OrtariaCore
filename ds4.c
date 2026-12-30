@@ -87322,6 +87322,19 @@ int ds4_engine_vision_encode_memory(
         char *error,
         size_t error_cap) {
     ds4_image image = {0};
+#ifdef DS4_M5_VIT_CUDA
+    /* A picture of 60 million pixels takes 700 MiB to decode: refused where the server would be stopped for it. */
+    bool group;
+    uint32_t width, height;
+    uint64_t memory;
+    if (ds4_image_size_memory(encoded, encoded_len, &width, &height, &memory) && width <= DS4_IMAGE_MAX_DIMENSION &&
+        height <= DS4_IMAGE_MAX_DIMENSION && memory > ((uint64_t)128 << 20) && memory - ((uint64_t)128 << 20) > m5_ram_room(&group)) {
+        if (error && error_cap)
+            snprintf(error, error_cap, "image too large for the memory left: %ux%u needs %.0f MiB of RAM to be decoded; send it smaller",
+                     width, height, (double)memory / 1048576.0);
+        return 0;
+    }
+#endif
     if (!ds4_image_decode_memory(&image, encoded, encoded_len, error, error_cap)) return 0;
     int ok = ds4_engine_vision_encode_image(e, &image, out, error, error_cap);
     ds4_image_free(&image);

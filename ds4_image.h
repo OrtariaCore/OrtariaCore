@@ -11,6 +11,8 @@ extern "C" {
 #define DS4_IMAGE_MAX_ENCODED_BYTES (64u * 1024u * 1024u)
 #define DS4_IMAGE_MAX_DIMENSION 16384u
 #define DS4_IMAGE_MAX_PIXELS (64u * 1024u * 1024u)
+/* The size written in the head of a PNG or JPEG file, without decoding it; false: not found.  *memory: what decoding takes at most. */
+int ds4_image_size_memory(const uint8_t *encoded, size_t encoded_len, uint32_t *width, uint32_t *height, uint64_t *memory);
 
 typedef struct {
     uint32_t width;
