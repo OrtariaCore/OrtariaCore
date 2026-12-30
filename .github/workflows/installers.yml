@@ -51,4 +51,15 @@ jobs:
             }
           }
           if (Test-Path "$dir\ortaria.exe") { & "$dir\ortaria.exe" doctor 2>&1 | Out-String | Write-Host; Write-Host "== doctor : code $LASTEXITCODE" }
+          Write-Host '== window stays open'
+          $p = Start-Process "$dir\ortaria-app.exe" -PassThru
+          Start-Sleep 15
+          if ($p.HasExited) { Write-Host "ortaria-app stopped : code $($p.ExitCode)" } else { Write-Host 'ortaria-app runs' }
+          Get-Process ortaria* -ErrorAction SilentlyContinue | Format-Table Name, Id, MainWindowTitle | Out-String | Write-Host
+          Get-Process ortaria* -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+          & "$dir\ortaria.exe" uninstall --yes 2>&1 | Out-String | Write-Host
+          Write-Host "== uninstall : code $LASTEXITCODE"
+          Start-Sleep 8
+          Write-Host "== folder still there : $(Test-Path $dir)"
           exit 0
