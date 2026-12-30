@@ -20,8 +20,8 @@ The application looks at your card, advises a model, downloads it and starts it.
 
 | | Terminal | Window |
 |---|---|---|
-| Linux | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.1.3/install.sh \| sh` | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.1.3/install-app.sh \| sh` |
-| Windows, PowerShell | `irm https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.1.3/install.ps1 \| iex` | `irm https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.1.3/install-app.ps1 \| iex` |
+| Linux | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.2.0/install.sh \| sh` | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.2.0/install-app.sh \| sh` |
+| Windows, PowerShell | `irm https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.2.0/install.ps1 \| iex` | `irm https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.2.0/install-app.ps1 \| iex` |
 
 ## What works today
 
