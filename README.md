@@ -2,41 +2,34 @@
 
 A local AI engine for three models, with an OpenAI-compatible API. It chooses its settings from your card and your RAM.
 
+## The models
+
+Each model has its own page: speed on every card we tried, memory, quality, comparisons, limits and commands.
+
 | Model | Good for | Card | RAM | Files |
 |---|---|---|---|---|
-| **Muse Glimmer 1.5 30B** | best quality of the three, images | 12 GB and more | 16 GB | [normal](https://huggingface.co/OrtariaCore/Glimmer-1.5-30B-GGUF) · [uncensored](https://huggingface.co/OrtariaCore/Glimmer-1.5-30B-Uncensored-GGUF) |
-| **Qwen4 35B-A3B** | speed, small cards | 8 GB and more | 16 GB | [normal](https://huggingface.co/OrtariaCore/Qwen4-35B-A3B-GGUF) |
-| **NemoChonk Nano 95B-A7B** | the largest of the three | 8 GB and more | 32 GB | [normal](https://huggingface.co/OrtariaCore/NemoChonk-Nano-95B-GGUF) |
+| **[Muse Glimmer 1.5 30B](https://github.com/OrtariaCore/Glimmer)** | our first advice from 12 GB on, images | 12 GB and more | 16 GB | [normal](https://huggingface.co/OrtariaCore/Glimmer-1.5-30B-GGUF) · [uncensored](https://huggingface.co/OrtariaCore/Glimmer-1.5-30B-Uncensored-GGUF) |
+| **[Qwen4 35B-A3B](https://github.com/OrtariaCore/Qwen4)** | speed, small cards | 8 GB and more | 16 GB | [normal](https://huggingface.co/OrtariaCore/Qwen4-35B-A3B-GGUF) |
+| **[NemoChonk Nano 95B-A7B](https://github.com/OrtariaCore/NemoChonk)** | the largest of the three | 8 GB and more | 32 GB | [normal](https://huggingface.co/OrtariaCore/NemoChonk-Nano-95B-GGUF) |
 
 The uncensored files answer requests that the original refuses, harmful ones included. Whoever runs them answers for their use.
+
+## Install
+
+The application looks at your card, advises a model, downloads it and starts it.
+
+| | Terminal | Window |
+|---|---|---|
+| Linux | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.1.3/install.sh \| sh` | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.1.3/install-app.sh \| sh` |
+| Windows, PowerShell | `irm https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.1.3/install.ps1 \| iex` | `irm https://github.com/OrtariaCore/OrtariaCore/releases/download/application-0.1.3/install-app.ps1 \| iex` |
 
 ## What works today
 
 | System | State |
 |---|---|
 | Linux, GeForce RTX 3000, 4000, 5000 | [engine ready to run](https://github.com/OrtariaCore/OrtariaCore/releases/tag/moteur-1.0.0), NVIDIA driver 580 or newer |
-| Windows, GeForce | code here, no download yet: never run on a real Windows PC |
+| Windows, same cards | [test engine](https://github.com/OrtariaCore/OrtariaCore/releases/tag/moteur-windows-1.0.0-test): it starts on Windows, and has never run on a graphics card there |
 | Radeon | code here, no download yet: never run on a real Radeon card |
-
-## Speed
-
-Tokens per second under Linux, one request at a time: prose / code / reading a prompt of about 7,500 tokens. Medians, 28 and 29 December 2026.
-
-| Card | Qwen4 | NemoChonk | Muse Glimmer |
-|---|---:|---:|---:|
-| RTX 5090 32 GB | 343 / 597 / 14,010 | 381 / 409 / 8,455 | 216 / 564 / 8,777 |
-| RTX 4090 24 GB | 263 / 464 / 9,912 | 238 / 259 / 4,581 | 124 / 294 / 6,281 |
-| RTX 3090 24 GB | 209 / 343 / 5,246 | 198 / 213 / 3,039 | 107 / 302 / 3,095 |
-| RTX 5070 Ti 16 GB | 238 / 438 / 7,749 | 173 / 188 / 3,002 | 110 / 222 / 3,138 |
-| RTX 5070 12 GB | 177 / 354 / 5,599 | 163 / 175 / 2,004 | not measured with the final version |
-| RTX 3060 12 GB | 92 / 154 / 1,738 | not measured | 42 / 108 / 868 |
-| RTX 3070 8 GB | 99 / 145 / 2,688 | 77 / 81 / 1,085 | does not fit |
-| RTX 4060 Ti 8 GB | 81 / 109 / 2,090 | not measured | does not fit |
-
-- Each size of card has its own files: NemoChonk uses `IQ2_S` from 16 GB on and `IQ2_XXS` below; Glimmer has a file for 24, 16 and 12 GB. Smaller files are less precise.
-- NemoChonk was measured at `top_p` 1. At 0.95 it lost up to 8 %.
-- The cards other than the 3090 were rented, in different computers. When the experts of NemoChonk do not all fit on the card, a slow bus costs a lot: the 5070 Ti fell to 132 / 143 / 1,845 at 14 GB/s.
-- These figures were taken shortly before the last fixes of the published engine.
 
 ## Build and run
 
@@ -68,6 +61,7 @@ These commands download every size; add a file name to `hf download` to take onl
 
 ## More
 
+- Model pages, with all the figures: [Glimmer](https://github.com/OrtariaCore/Glimmer) · [Qwen4](https://github.com/OrtariaCore/Qwen4) · [NemoChonk](https://github.com/OrtariaCore/NemoChonk)
 - [Muse Glimmer: files, sums, quality, limits](docs/MODELS.md#muse-glimmer-15-30b)
 - [Qwen4](docs/QWEN4_35B.md)
 - [NemoChonk on an RTX 3090: quality, long contexts, images](docs/NEMOCHONK.md), about its earlier 3-bit file

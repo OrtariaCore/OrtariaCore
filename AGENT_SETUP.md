@@ -2,7 +2,7 @@
 
 > **Human:** paste this into your coding agent (Claude Code, Codex, Cursor, OpenCode, Hermes, Aider…):
 >
-> *"Read https://github.com/OrtariaCore/NemoChonk-3090/blob/main/AGENT_SETUP.md and set it up on this machine. Follow it exactly, stop and ask me before anything that needs sudo."*
+> *"Read https://github.com/OrtariaCore/OrtariaCore/blob/main/AGENT_SETUP.md and set it up on this machine. Follow it exactly, stop and ask me before anything that needs sudo."*
 
 ---
 
@@ -37,8 +37,8 @@ If the GPU has < 24 GB or RAM < 32 GB: **stop** and tell the user this project w
 
 ### Step 2: build
 ```bash
-git clone https://github.com/OrtariaCore/NemoChonk-3090
-cd NemoChonk-3090
+git clone https://github.com/OrtariaCore/OrtariaCore
+cd OrtariaCore
 make -j"$(nproc)" cuda CUDA_ARCH=sm_86      # use the arch found in step 1
 ls -la ds4 ds4-server
 ```
@@ -97,7 +97,7 @@ The server speaks the OpenAI API at `http://127.0.0.1:8080/v1` (model name `mist
 Description=NemoChonk-3090 (Mistral 5 Nano)
 [Service]
 Environment=SLOTS=6500 MEMCAP=off
-ExecStart=%h/NemoChonk-3090/scripts/serve-256k.sh %h/NemoChonk-3090/models/nano-q8d-q3k-opt.gguf 8080
+ExecStart=%h/OrtariaCore/scripts/serve-256k.sh %h/OrtariaCore/models/nano-q8d-q3k-opt.gguf 8080
 Restart=on-failure
 [Install]
 WantedBy=default.target

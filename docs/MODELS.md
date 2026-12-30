@@ -310,8 +310,8 @@ make -j4 cuda-rtx
 (`sm_86`, `sm_89` and `sm_120`) and any x86-64 processor with AVX2. It needs CUDA 13
 or later; it was built here with CUDA 13.3, whose programs need driver 580 or later (to be
 confirmed: only driver 610.43 has run them). The binary is 125 MB, the CUDA libraries it loads (`libcudart`,
-`libcublas`, `libcublasLt`) come on top. **Only an RTX 3090 has run it. For RTX 4000 and
-5000 the code is compiled and reviewed, not run.** With four jobs the build took 7 minutes
+`libcublas`, `libcublasLt`) come on top. It was measured on
+six GeForce cards: see [the page of the model](https://github.com/OrtariaCore/Glimmer). With four jobs the build took 7 minutes
 on a 12-core machine. For one kind of card, `make -j4 ds4-server CUDA_ARCH=sm_86`, `sm_89` or
 `sm_120` is faster.
 
@@ -498,8 +498,8 @@ the file, still the same on 26 December 2026, or for the Ora file the one it was
 | `Muse-Glimmer-1.5-30B-CHiPS-Abliterated-UD-Q4_K_XL.gguf` | [Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF](https://huggingface.co/Kujirachan/Muse-Glimmer-1.5-30B-CHiPS-Abliterated-GGUF) | `351691ffce11f43f36a3f8d876df2877cdca0c5a` | 15,686,273,120 |
 | `dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf` | [unsloth/Muse-Glimmer-1.5-30B-GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF) | `514d15474f9e5823270f01b2c45e83bb85a18b74` | 1,883,987,232 |
 | `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf` | [meta-models/Muse-Glimmer-1.5-30B-GGUF](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF) | `bbc8a6ab0a85539b4c45ec3712d09414fd3b1726` | 1,664,293,760 |
-| `Muse-Glimmer-1.5-30B-Ortaria-16GB.gguf` | made here, **not online yet** | – | 14,783,441,184 |
-| `Muse-Glimmer-1.5-30B-Uncensored-Ortaria-16GB.gguf` | made here, **not online yet** | – | 14,783,441,184 |
+| `Muse-Glimmer-1.5-30B-Ortaria-16GB.gguf` | made here | – | 14,783,441,184 |
+| `Muse-Glimmer-1.5-30B-Uncensored-Ortaria-16GB.gguf` | made here | – | 14,783,441,184 |
 | `Muse-Glimmer-1.5-30B-Ora-2.5bpw.gguf` | [oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF](https://huggingface.co/oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF) | `58f7004c2a7fec4c466aa8ea4522209f01e1b626` | 8,878,685,888 |
 
 ```text
@@ -590,9 +590,8 @@ not exist ("cueilliées").
   listen on `127.0.0.1` only. To open the server to a network, keep it there and put a
   proxy with a password and TLS in front.
 - Linux only.
-- Only an RTX 3090 has run it. For RTX 4000 and 5000 the code is compiled and reviewed,
-  not run.
-- No real 16 GB or 12 GB card has been tried.
+- The figures of this page come from an RTX 3090. Real cards of 12, 16, 24 and 32 GB are on
+  [the page of the model](https://github.com/OrtariaCore/Glimmer).
 - The 16 GB files miss quality limits, as shown above, and the 12 GB file is further from the original.
 - The uncensored files answer requests that the original refuses, harmful ones included.
   Whoever runs them answers for their use and for the safeguards around them.

@@ -120,8 +120,8 @@ A 95B MoE is ~38 GB even at ~3.4 bits. The trick is to never touch the disk and 
 
 ```bash
 # 1. Build (Linux, CUDA toolkit 13 or later, sm_86)
-git clone https://github.com/OrtariaCore/NemoChonk-3090
-cd NemoChonk-3090
+git clone https://github.com/OrtariaCore/OrtariaCore
+cd OrtariaCore
 make -j8 cuda CUDA_ARCH=sm_86
 
 # 2. Get the model (45.7 GB)
@@ -182,7 +182,7 @@ Images larger than 1540 px on the longest side are scaled down (Mistral's limit)
 
 Paste this into Claude Code, Codex, Cursor, OpenCode, Aider or any coding agent:
 
-> *Read https://github.com/OrtariaCore/NemoChonk-3090/blob/main/AGENT_SETUP.md and set it up on this machine. Follow it exactly, stop and ask me before anything that needs sudo.*
+> *Read https://github.com/OrtariaCore/OrtariaCore/blob/main/AGENT_SETUP.md and set it up on this machine. Follow it exactly, stop and ask me before anything that needs sudo.*
 
 It checks your GPU/RAM/disk, builds for your card, downloads and verifies the model, picks the right VRAM cache size, starts the server, measures your real tok/s and wires it into your tools.
 
