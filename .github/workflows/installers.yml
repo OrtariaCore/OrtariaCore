@@ -28,7 +28,7 @@ jobs:
           curl.exe -fsSL -o "$t\window.exe" "$env:WINDOW"; Write-Host "download window $LASTEXITCODE"
           $cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
           Write-Host "debugger $(Test-Path $cdb)"
-          $dir = Join-Path $env:LOCALAPPDATA 'Programs\OrtariaCore'
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Ortaria'
           foreach ($lang in 'en', 'fr') {
             $env:ORTARIA_LANG = $lang
             foreach ($n in 'terminal', 'window') {
@@ -63,7 +63,7 @@ jobs:
           Start-Sleep 8
           Write-Host "== folder still there : $(Test-Path $dir)"
           Write-Host '== features'
-          $e = ($env:WINDOW -replace '[^/]+$', '') + 'ESSAI-WINDOWS-V1.ps1'
+          $e = ($env:WINDOW -replace '[^/]+$', '') + 'ESSAI-WINDOWS-V2.ps1'
           curl.exe -fsSL -o "$t\features.ps1" $e
           if ($LASTEXITCODE -eq 0) {
             Start-Process "$t\window.exe" -ArgumentList '/quiet' -Wait
