@@ -1440,6 +1440,16 @@ static size_t utf8_stream_safe_len(const char *s, size_t start,
     return (limit - lead) < (size_t)need ? lead : limit;
 }
 
+/* The token limit, a stop string or the end of the context can fall inside a
+ * character.  Its first bytes were never sent to a streaming client; they leave
+ * the finished answer too, before it is parsed into text, reasoning and tool
+ * arguments. */
+static void trim_cut_character(buf *text) {
+    if (!text->len) return;
+    text->len = utf8_stream_safe_len(text->ptr, 0, text->len, false);
+    text->ptr[text->len] = '\0';
+}
+
 static bool parse_stream_options(const char **p, bool *include_usage) {
     json_ws(p);
     if (**p != '{') return json_skip_value(p);
@@ -1585,6 +1595,7 @@ static void append_raw_json_line(buf *b, const char *json) {
 }
 
 static void json_escape(buf *b, const char *s);
+static void json_append_model_value(buf *b, const char *s);
 
 static char *openai_function_schema_from_tool(const char *raw) {
     const char *p = raw;
@@ -3011,7 +3022,7 @@ static void append_json_arg_pair(buf *b, const json_arg *arg) {
     json_escape(b, arg->key);
     buf_puts(b, ":");
     if (arg->is_string) json_escape(b, arg->value);
-    else buf_puts(b, arg->value);
+    else json_append_model_value(b, arg->value);
 }
 
 static void append_json_object_or_empty(buf *b, const char *json) {
@@ -5980,25 +5991,52 @@ static bool send_all(int fd, const void *p, size_t n) {
     return true;
 }
 
+/* Bytes of the well-formed UTF-8 character at s, 0 when there is none.  Reads
+ * no further than the first byte that does not belong to it, so a terminating
+ * NUL is a sufficient bound. */
+static size_t utf8_char_len(const char *s, size_t n) {
+    const unsigned char *u = (const unsigned char *)s;
+    if (!n) return 0;
+    if (u[0] < 0x80) return 1;
+    const size_t len = (size_t)utf8_expected_len(u[0]);
+    if (len == 1 || len > n) return 0;
+    for (size_t i = 1; i < len; i++) if ((u[i] & 0xc0) != 0x80) return 0;
+    if ((u[0] == 0xe0 && u[1] < 0xa0) || (u[0] == 0xed && u[1] >= 0xa0) ||
+        (u[0] == 0xf0 && u[1] < 0x90) || (u[0] == 0xf4 && u[1] >= 0x90)) return 0;
+    return len;
+}
+
+/* One character of a JSON string.  A model can sample a byte that belongs to
+ * no character: it leaves as U+FFFD, since one such byte makes the whole
+ * answer unreadable for a strict client.  Returns the bytes consumed. */
+static size_t json_escape_char(buf *b, const char *s, size_t n) {
+    const unsigned char c = (unsigned char)*s;
+    if (c >= 0x80) {
+        const size_t len = utf8_char_len(s, n);
+        if (len) buf_append(b, s, len);
+        else buf_puts(b, "\xef\xbf\xbd");
+        return len ? len : 1;
+    }
+    if (c == '"' || c == '\\') {
+        buf_putc(b, '\\');
+        buf_putc(b, (char)c);
+    } else if (c == '\n') {
+        buf_puts(b, "\\n");
+    } else if (c == '\r') {
+        buf_puts(b, "\\r");
+    } else if (c == '\t') {
+        buf_puts(b, "\\t");
+    } else if (c < 0x20) {
+        buf_printf(b, "\\u%04x", (unsigned)c);
+    } else {
+        buf_putc(b, (char)c);
+    }
+    return 1;
+}
+
 static void json_escape(buf *b, const char *s) {
     buf_putc(b, '"');
-    for (; *s; s++) {
-        unsigned char c = (unsigned char)*s;
-        if (c == '"' || c == '\\') {
-            buf_putc(b, '\\');
-            buf_putc(b, (char)c);
-        } else if (c == '\n') {
-            buf_puts(b, "\\n");
-        } else if (c == '\r') {
-            buf_puts(b, "\\r");
-        } else if (c == '\t') {
-            buf_puts(b, "\\t");
-        } else if (c < 0x20) {
-            buf_printf(b, "\\u%04x", (unsigned)c);
-        } else {
-            buf_putc(b, (char)c);
-        }
-    }
+    while (*s) s += json_escape_char(b, s, 4);
     buf_putc(b, '"');
 }
 
@@ -6009,21 +6047,23 @@ static void json_escape_n(buf *b, const char *s, size_t n) {
 }
 
 static void json_escape_fragment_n(buf *b, const char *s, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c == '"' || c == '\\') {
-            buf_putc(b, '\\');
-            buf_putc(b, (char)c);
-        } else if (c == '\n') {
-            buf_puts(b, "\\n");
-        } else if (c == '\r') {
-            buf_puts(b, "\\r");
-        } else if (c == '\t') {
-            buf_puts(b, "\\t");
-        } else if (c < 0x20) {
-            buf_printf(b, "\\u%04x", (unsigned)c);
+    for (size_t i = 0; i < n; ) i += json_escape_char(b, s + i, n - i);
+}
+
+/* A JSON value the model wrote itself (an argument that is not a string) goes
+ * out as it is, except for what its strings may not contain. */
+static void json_append_model_value(buf *b, const char *s) {
+    bool quoted = false;
+    while (*s) {
+        const unsigned char c = (unsigned char)*s;
+        if (quoted && c == '\\' && s[1]) {
+            buf_putc(b, *s++);
+            buf_putc(b, *s++);
+        } else if (c >= 0x80 || (quoted && c < 0x20)) {
+            s += json_escape_char(b, s, 4);
         } else {
-            buf_putc(b, (char)c);
+            if (c == '"') quoted = !quoted;
+            buf_putc(b, *s++);
         }
     }
 }
@@ -14369,7 +14409,7 @@ decode_again:
                 stop_pos : stop_list_stream_safe_len(&j->req.stops, text.len);
             if (stream_len > text.len) stream_len = text.len;
             stream_len = utf8_stream_safe_len(text.ptr, plain_stream_pos,
-                                              stream_len, hit_stop);
+                                              stream_len, false);
             if (!hit_stop && j->req.stops.max_len > 1) {
                 const size_t hold = j->req.stops.max_len - 1;
                 stop_scan_from = text.len > hold ? text.len - hold : 0;
@@ -14556,6 +14596,7 @@ decode_again:
     }
     ds4_session_end_sampling(slot->session);
     server_generation_leave(s);
+    trim_cut_character(&text);
 
     if (job_cancelled(j)) {
         request_live_state_clear(s, slot);
@@ -18826,6 +18867,151 @@ static void test_streaming_holds_partial_utf8(void) {
     request_free(&r);
     close(sv[0]);
     close(sv[1]);
+}
+
+/* What a strict client asks of a body: UTF-8 everywhere, no raw control
+ * character inside a string. */
+static bool wire_text_is_clean(const char *s) {
+    for (; *s; ) {
+        const size_t n = utf8_char_len(s, 4);
+        if (!n || ((unsigned char)*s < 0x20 && *s != '\n' && *s != '\r')) return false;
+        s += n;
+    }
+    return true;
+}
+
+/* The same generated bytes through every API, streamed as they come (one byte
+ * at a time) and in one answer, ended as generate_job ends them. */
+static char *wire_answer(api_style api, req_kind kind, bool stream, bool think, bool tools,
+                         const char *raw, const char *finish) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return xstrdup("");
+    request r;
+    request_init(&r, kind, 128);
+    r.api = api;
+    r.stream = stream;
+    r.has_tools = tools;
+    r.think_mode = think ? DS4_THINK_HIGH : DS4_THINK_NONE;
+    r.reasoning_summary_emit = true;
+    server s = {0};
+    pthread_mutex_init(&s.tool_mu, NULL);
+    buf text = {0};
+    openai_stream os = {0};
+    anthropic_stream as = {0};
+    responses_stream rs = {0};
+    if (stream && kind == REQ_CHAT) {
+        if (api == API_OPENAI) openai_stream_start(&r, &os);
+        else if (api == API_ANTHROPIC) TEST_ASSERT(anthropic_sse_start_live(sv[0], &r, "id", 1, &as));
+        else { responses_stream_init(&r, &rs); rs.active = true; }
+    }
+    size_t sent = 0;
+    for (const char *p = raw; *p; p++) {
+        buf_append(&text, p, 1);
+        const size_t n = utf8_stream_safe_len(text.ptr, sent, text.len, false);
+        if (!stream) continue;
+        if (kind == REQ_COMPLETION) {
+            if (n == sent) continue;
+            char *delta = xstrndup(text.ptr + sent, n - sent);
+            TEST_ASSERT(sse_chunk(sv[0], &r, "id", delta, NULL));
+            free(delta);
+            sent = n;
+        } else if (api == API_OPENAI) TEST_ASSERT(openai_sse_stream_update(sv[0], &s, &r, "id", &os, text.ptr, n, false));
+        else if (api == API_ANTHROPIC) TEST_ASSERT(anthropic_sse_stream_update(sv[0], &s, &r, "id", &as, text.ptr, n, false));
+        else TEST_ASSERT(responses_sse_stream_update(sv[0], &r, &rs, text.ptr, n, false));
+    }
+    trim_cut_character(&text);
+    TEST_ASSERT(text.len >= sent);
+    char *content = NULL, *reasoning = NULL, err[160] = {0};
+    tool_calls calls = {0};
+    bool recovered = false;
+    if (kind == REQ_CHAT)
+        (void)parse_generated_message_for_response(text.ptr, tools, tools && strstr(text.ptr, "tool_calls>") != NULL,
+            think, &finish, err, sizeof(err), &content, &reasoning, &calls, &recovered);
+    if (calls.len) finish = "tool_calls";
+    const char *shown = content ? content : text.ptr;
+    if (!stream) {
+        if (api == API_ANTHROPIC) anthropic_final_response(sv[0], false, &r, "id", shown, reasoning, &calls, finish, 1, 2);
+        else if (api == API_RESPONSES) responses_final_response(sv[0], false, &r, "id", shown, reasoning, &calls, finish, 1, 2);
+        else final_response(sv[0], false, &r, "id", shown, reasoning, &calls, finish, 1, 2);
+    } else if (kind == REQ_COMPLETION) TEST_ASSERT(sse_chunk(sv[0], &r, "id", NULL, finish));
+    else if (api == API_OPENAI) openai_sse_finish_live(sv[0], &s, &r, "id", &os, text.ptr, text.len, &calls, finish, 1, 2);
+    else if (api == API_ANTHROPIC) anthropic_sse_finish_live(sv[0], &s, &r, "id", &as, text.ptr, text.len, &calls, finish, 2);
+    else responses_sse_finish_live(sv[0], &r, &rs, text.ptr, text.len, recovered ? content : NULL, &calls, finish, 1, 2, 0);
+    shutdown(sv[0], SHUT_WR);
+    char *out = read_socket_text(sv[1]);
+    close(sv[0]);
+    close(sv[1]);
+    free(content);
+    free(reasoning);
+    tool_calls_free(&calls);
+    openai_stream_free(&os);
+    anthropic_stream_free(&as);
+    responses_stream_free(&rs);
+    buf_free(&text);
+    request_free(&r);
+    pthread_mutex_destroy(&s.tool_mu);
+    return out;
+}
+
+static void test_answer_cut_inside_a_character(void) {
+    static const struct { const char *in; size_t keep; } cut[] = {
+        {"", 0}, {"abc", 3}, {"a\xc3", 1}, {"a\xc3\xa9", 3}, {"a\xe2", 1}, {"a\xe2\x80", 1}, {"a\xe2\x80\x94", 4},
+        {"a\xf0", 1}, {"a\xf0\x9f", 1}, {"a\xf0\x9f\x9a", 1}, {"a\xf0\x9f\x9a\xa9", 5}, {"\xf0\x9f", 0},
+    };
+    for (size_t i = 0; i < sizeof(cut) / sizeof(cut[0]); i++) {
+        buf b = {0};
+        buf_puts(&b, cut[i].in);
+        trim_cut_character(&b);
+        TEST_ASSERT(b.len == cut[i].keep);
+        TEST_ASSERT(!b.ptr || b.ptr[b.len] == '\0');
+        buf_free(&b);
+    }
+    buf b = {0};
+    json_escape(&b, "\x80" "a\xff\xc0\xaf\xed\xa0\x80\xf4\x90\x80\x80\xe2\x80" "b\xc3\xa9");
+    TEST_ASSERT(wire_text_is_clean(b.ptr));
+    TEST_ASSERT(strstr(b.ptr, "b\xc3\xa9\"") != NULL);
+    buf_free(&b);
+    json_escape_fragment_n(&b, "a\xe2\x80\x94", 3);            /* the length ends it, whatever follows */
+    TEST_ASSERT(!strcmp(b.ptr, "a\xef\xbf\xbd\xef\xbf\xbd"));
+    buf_free(&b);
+    json_append_model_value(&b, "[\"a\\\"\n\xff\", {\"\xc3\xa9\": 1}]");
+    TEST_ASSERT(!strcmp(b.ptr, "[\"a\\\"\\n\xef\xbf\xbd\", {\"\xc3\xa9\": 1}]"));
+    buf_free(&b);
+
+    static const char *const ends[] = {"\xc3", "\xe2\x80", "\xf0", "\xf0\x9f", "\xf0\x9f\x9a", "\xf0\x9f\x9a\xa9", ""};
+#define TOOL_OPEN DS4_TOOL_CALLS_START "\n" DS4_INVOKE_START " name=\"write\">\n"
+#define TOOL_SHUT "\n" DS4_INVOKE_END "\n" DS4_TOOL_CALLS_END
+    static const struct { const char *text; bool think, tools; } body[] = {
+        {"hello ", false, false},
+        {"thought ", true, false},
+        {"thought</think>hello ", true, false},
+        {"th\xff\xe2\x80ought</think>he\x80llo\xf0\x9f. ", true, false},
+        {TOOL_OPEN DS4_PARAM_START " name=\"content\" string=\"true\">flag ", false, true},
+        {TOOL_OPEN DS4_PARAM_START " name=\"content\" string=\"true\">fl\xff\xe2\x80" "ag" DS4_PARAM_END TOOL_SHUT, false, true},
+        {TOOL_OPEN DS4_PARAM_START " name=\"list\" string=\"false\">[\"fl\xff\xe2\x80" "ag\"]" DS4_PARAM_END TOOL_SHUT, false, true},
+    };
+#undef TOOL_OPEN
+#undef TOOL_SHUT
+    static const struct { api_style api; req_kind kind; } way[] = {
+        {API_OPENAI, REQ_CHAT}, {API_OPENAI, REQ_COMPLETION}, {API_RESPONSES, REQ_CHAT}, {API_ANTHROPIC, REQ_CHAT},
+    };
+    for (size_t w = 0; w < sizeof(way) / sizeof(way[0]); w++)
+    for (size_t i = 0; i < sizeof(body) / sizeof(body[0]); i++)
+    for (size_t e = 0; e < sizeof(ends) / sizeof(ends[0]); e++)
+    for (int stream = 0; stream < 2; stream++) {
+        buf raw = {0};
+        buf_puts(&raw, body[i].text);
+        buf_puts(&raw, ends[e]);
+        char *out = wire_answer(way[w].api, way[w].kind, stream != 0, body[i].think, body[i].tools, raw.ptr, "length");
+        TEST_ASSERT(out[0] != '\0');
+        TEST_ASSERT(wire_text_is_clean(out));
+        const bool valid = i != 3 && i < 5;                  /* nothing was wrong before the end: nothing is replaced */
+        if (valid) TEST_ASSERT(strstr(out, "\xef\xbf\xbd") == NULL);
+        else TEST_ASSERT(strstr(out, "\xef\xbf\xbd") != NULL);
+        if (valid) TEST_ASSERT((strstr(out, "\xf0\x9f\x9a\xa9") != NULL) == (e == 5));
+        free(out);
+        buf_free(&raw);
+    }
 }
 
 static void test_request_defaults_use_min_p_filtering(void) {
@@ -23966,6 +24152,7 @@ static void ds4_server_unit_tests_run(void) {
     test_openai_tool_stream_holds_partial_utf8_arguments();
     test_openai_tool_stream_handles_multiple_calls();
     test_streaming_holds_partial_utf8();
+    test_answer_cut_inside_a_character();
     test_parse_short_dsml_and_canonical_suffix();
     test_parse_glm_tool_call_message();
     test_dsml_parser_recovers_loose_nested_parameters();

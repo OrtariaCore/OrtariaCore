@@ -1344,6 +1344,7 @@ test-glimmer: tests/test_glimmer_split tests/test_glimmer_sample tests/test_glim
 	./tests/test_glimmer_memory
 	./tests/test_glimmer_store
 	python3 tests/test_glimmer_context.py ./tests/glimmer_fake_server
+	python3 tests/test_glimmer_cut.py ./tests/glimmer_fake_server
 	python3 tests/test_glimmer_http.py ./tests/glimmer_fake_server
 
 # The low-bit records against ggml's dequantization: no card.  make test-glimmer-low GGML_LIB=<directory of libggml-base.so> [GLIMMER_MODEL=..]

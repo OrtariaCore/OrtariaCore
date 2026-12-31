@@ -13,9 +13,15 @@ volatile int fake_hold;                                         // while set, th
 int fake_ties;                                                  // more equal logits than the list of candidates holds: all are read
 static const int REPLY[] = {' ', 't', 'o', '=', 'u', 's', 'e', 'r', 200023, 'o', 'k', 200008};
 #define NREPLY ((int)(sizeof REPLY/sizeof *REPLY))
+static const char *spoken;                                      // GLIMMER_FAKE_REPLY: the bytes of the reply, its recipient included, for " to=user|ok"
+static int said(int at) {
+    if (!spoken) return REPLY[at < NREPLY ? at : NREPLY - 1];
+    const int n = (int)strlen(spoken); return at >= n ? 200008 : spoken[at] == '|' ? 200023 : (uint8_t)spoken[at];
+}
 
 glm_engine *glm_open(const char *target, const char *draft, int ctx, char *err, size_t nerr) {
     (void)target; (void)draft; (void)err; (void)nerr;
+    spoken = getenv("GLIMMER_FAKE_REPLY");
     glm_engine *e = calloc(1, sizeof *e); e->ctx = ctx; e->g = calloc((size_t)ctx, GB); e->r = calloc(GLM_RING, RB); return e;
 }
 // GLIMMER_FAKE_FREE: MiB free on the card, unlimited without it.  A context takes 1000 MiB and 1 for 512 tokens, images 500.
@@ -31,7 +37,7 @@ int glm_room(const char *target, const char *draft, const char *vision, int ctx,
 void glm_close(glm_engine *e) { if (e) { free(e->g); free(e->r); free(e); } }
 static void say(glm_engine *e) {
     e->c.n = fake_ties ? 0 : 64;
-    for (int i = 0; i < 64; i++) { e->c.v[i] = i ? 0.0f : 200.0f; e->c.id[i] = i ? 1000 + i : REPLY[e->at < NREPLY ? e->at : NREPLY - 1]; }
+    for (int i = 0; i < 64; i++) { e->c.v[i] = i ? 0.0f : 200.0f; e->c.id[i] = i ? 1000 + i : said(e->at); }
 }
 int glm_prefill(glm_engine *e, const int *tok, int n, int pos) {
     if (n < 1 || pos < 0 || pos + n > e->ctx) return -1;

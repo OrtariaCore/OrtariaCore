@@ -274,15 +274,16 @@ static void drain(output *o, bool end) {
     if (stops) {
         const char *hit = NULL;
         for (int i = 0; i < o->r->nstop; i++) { const char *h = memmem(o->hold.p, o->hold.n, o->r->stop[i], strlen(o->r->stop[i])); if (h && (!hit || h < hit)) hit = h; }
-        if (hit) { put_clean(o, o->hold.p, (size_t)(hit - o->hold.p)); o->hold.n = 0; o->stopped = true; return; }
+        if (hit) { put_clean(o, o->hold.p, whole_utf8(o->hold.p, (size_t)(hit - o->hold.p))); o->hold.n = 0; o->stopped = true; return; }
         if (!end) for (size_t from = n >= o->r->longest ? n - o->r->longest + 1 : 0; from < n; from++) {       // a stop string may have begun
             bool part = false;
             for (int i = 0; i < o->r->nstop && !part; i++) part = strlen(o->r->stop[i]) > n - from && !memcmp(o->r->stop[i], o->hold.p + from, n - from);
             if (part) { n = from; break; }
         }
     }
-    if (!end) n = whole_utf8(o->hold.p, n);
+    n = whole_utf8(o->hold.p, n);
     put_clean(o, o->hold.p, n);
+    if (end) { o->hold.n = 0; return; }                            // the answer ends inside a character: its first bytes are dropped
     memmove(o->hold.p, o->hold.p + n, o->hold.n - n); o->hold.n -= n;
 }
 
