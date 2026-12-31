@@ -101334,9 +101334,14 @@ static int ds4_session_m5_spec_cycle(ds4_session *s, int first_token, float temp
     const bool adaptive = sampling && opt && !strcmp(opt, "auto");
     const bool fixed = opt && opt[0] >= '0' && opt[0] <= '3' && !opt[1];
     const bool by_conf = m5_depth_is_conf(sampling);
+    /* Drafts copied from the text itself, instead of the MTP head: +19 % on the
+     * correction of a text, nothing lost on prose, the same tokens when greedy.
+     * When sampling a seed would give another text: only with DS4_M5_LOOKUP=1.
+     * 0: never. */
     const char *lv = getenv("DS4_M5_LOOKUP");
-    const bool lookup = lv && !strcmp(lv, "1");
-    if (use_gpu && (temperature <= 0.0f || compact || adaptive || fixed || by_conf || (lookup && rng)) &&
+    const bool lookup_asked = lv && !strcmp(lv, "1");
+    const bool lookup = lookup_asked || (temperature <= 0.0f && !(lv && !strcmp(lv, "0")));
+    if (use_gpu && (temperature <= 0.0f || compact || adaptive || fixed || by_conf || (lookup_asked && rng)) &&
         s->presence_penalty == 0.0f && getenv("DS4_M5_MTP_LEGACY_CYCLE") == NULL) {
         ds4_m5_gpu_graph *g = &s->m5_graph;
         unsigned limit = g->mtp_depth < 2 ? g->mtp_depth : 2;

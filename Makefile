@@ -1320,6 +1320,7 @@ ds4_glimmer_cuda.o: ds4_glimmer_cuda.cu ds4_glimmer.h $(wildcard cuda/glimmer/*.
 
 ds4_glimmer.o ds4_glimmer_guide.o ds4_glimmer_image.o ds4_glimmer_text.o ds4_glimmer_server.o ds4_glimmer_store.o: %.o: %.c ds4_glimmer.h ds4_glimmer_store.h ds4_image.h ds4_glimmer_text.h ds4_glimmer_guide.h ds4_glimmer_server.h ds4_glimmer_unicode.inc
 	$(CC) $(filter-out -ffast-math -std=c99,$(CFLAGS)) -std=gnu11 -c -o $@ $<
+ds4_glimmer.o: cuda/qwen4/suffix.h
 
 # The text side of Glimmer on a fake engine: no model, no GPU.
 GLIMMER_TEST_CC = $(CC) $(filter-out -O3 -ffast-math -std=c99,$(CFLAGS)) -O1 -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined

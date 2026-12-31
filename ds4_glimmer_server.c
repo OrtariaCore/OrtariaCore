@@ -44,6 +44,7 @@ typedef struct {
     pthread_mutex_t lock;                                          // engine and hist
     int *hist, nhist, low;                                         // tokens in the cache, lowest position the rings of the local layers hold
     int asked; double last;                                        // tokens of the last prompt, end of the last request
+    struct glm_seen *seen;                                         // finds passages of hist again, or null
     glk *kept;                                                     // conversations on disk, or null
     picture pics[GLT_MAX_IMAGES]; int npics;                       // images among them, px unused
     pthread_mutex_t decode;                                        // one image is decoded at a time: up to 200 MB
@@ -532,7 +533,7 @@ static void chat(request *q, glj *j) {
     const char *reason = "length", *cut = NULL;                     // cut: why this reply alone could not go on
     if (t == -2) { remember(s, tok, n, pics, np); cut = "out of memory"; }
     else if (gpu_ok) {
-        remember(s, tok, n, pics, np); out[0] = t;
+        remember(s, tok, n, pics, np); out[0] = t; g.seen = s->seen;
         save(s, tok, n, pics, np, n - GLM_RING + 512, false);       // 512: the reply can start before the rings are copied
         if (r.stream) {
             glt_buf b = {0};
@@ -738,6 +739,8 @@ int glm_serve(const glm_server_opts *opt) {
     if (opt->vision && glm_open_vision(s.eng, opt->vision, err, sizeof err)) { say("%s (context %d; if the card is short of memory, lower -c)", err, ctx); glm_close(s.eng); close(ls); return 1; }
     s.hist = calloc((size_t)ctx, sizeof(int));
     if (!s.hist) { say("out of memory"); close(ls); return 1; }
+    const char *lookup = getenv("DS4_GLIMMER_LOOKUP");              // 1: proposals from the text itself, see glm_seen_new
+    if (opt->draft && lookup && !strcmp(lookup, "1")) s.seen = glm_seen_new(s.hist);
     if (opt->cache && !(s.kept = glk_open(opt->cache, opt->cache_mib, s.eng, ctx, say, err, sizeof err))) say("conversations are not kept on disk: %s", err);
     say("ready in %.1f s, %.0f MiB of GPU memory, context %d, listening on http://%s:%s", (ms() - t0)/1e3, (double)glm_vram(s.eng)/1048576, ctx, opt->host, port);
     while (!stopping(&s)) {

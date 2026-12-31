@@ -1,5 +1,6 @@
 #include "ds4_glimmer.h"
 #include "ds4_glimmer_guide.h"
+#include "cuda/qwen4/suffix.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -277,6 +278,34 @@ built:
     }
 }
 
+// ---- proposals from the text itself -----------------------------------------------------------
+struct glm_seen { const int *text; qwen4_suffix known; };
+struct glm_seen *glm_seen_new(const int *text) { struct glm_seen *s = calloc(1, sizeof(*s)); if (s) s->text = text; return s; }
+void glm_seen_free(struct glm_seen *s) { if (s) { qs_free(&s->known); free(s); } }
+void glm_tree_follow(glm_tree *t, const int *path, int n, float first, float next) {
+    struct { int tok, parent, depth, kids; float lp; bool on; } nd[GLM_ROWS];
+    const int rows = t->n; int cur = 0; float lp = 0.0f; bool changed = false;
+    for (int i = 0; i < rows; i++) { nd[i].tok = t->tok[i]; nd[i].parent = t->parent[i]; nd[i].depth = t->depth[i]; nd[i].lp = t->logp[i]; nd[i].kids = 0; nd[i].on = !i; if (i) nd[t->parent[i]].kids++; }
+    for (int i = 0; i < n && nd[cur].depth < GLM_BLOCK - 1; i++) {
+        lp += logf(i ? next : first); int c = 1;
+        while (c < rows && !(nd[c].parent == cur && nd[c].tok == path[i])) c++;
+        if (c == rows) {                                            // in the place of the least likely node, when that one is less likely
+            int w = -1;
+            for (int k = 1; k < rows; k++) if (!nd[k].on && !nd[k].kids && (w < 0 || nd[k].lp < nd[w].lp)) w = k;
+            if (w < 0 || nd[w].lp >= lp) break;
+            nd[nd[w].parent].kids--; nd[cur].kids++; changed = true;
+            nd[w].tok = path[i]; nd[w].parent = cur; nd[w].depth = nd[cur].depth + 1; nd[w].lp = lp; c = w;
+        }
+        nd[c].on = true; cur = c;
+    }
+    if (!changed) return;
+    int map[GLM_ROWS] = {0}; t->n = 1;
+    for (int d = 1; d < GLM_BLOCK; d++) for (int i = 1; i < rows; i++) if (nd[i].depth == d) {
+        const int r = t->n++, p = map[nd[i].parent];
+        map[i] = r; t->tok[r] = nd[i].tok; t->depth[r] = d; t->parent[r] = p; t->anc[r] = t->anc[p] | 1u << r; t->logp[r] = nd[i].lp;
+    }
+}
+
 // ---- generation ------------------------------------------------------------------------------
 static double ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec*1e3 + (double)t.tv_nsec*1e-6; }
 
@@ -367,6 +396,11 @@ int glm_gen_step(glm_gen *g, int out[GLM_BLOCK], int (*is_end)(int)) {
     if (draft) glm_tree_build(&t, g->anchor, glm_lattices(g->e), &g->smp, g->step, GLM_ROWS - 1, pace, g->guide, g->state);
     else { memset(&t, 0, sizeof(t)); t.n = 1; t.tok[0] = g->anchor; t.parent[0] = -1; t.anc[0] = 1; }
     if (g->guide) glg_retry(g->guide);                                 // a guess may meet a limit that the reply does not
+    // Past GLM_FAR the rows of a pass follow the expected speed and change the rounding: the text could be another one.
+    int path[GLM_BLOCK - 1] = {0}; uint32_t match = 0;
+    if (g->seen && draft && !g->guide && g->pos <= GLM_FAR && (match = qs_find(&g->seen->known, g->seen->text, (uint32_t)g->pos, g->anchor, GLM_BLOCK - 1, path))) {
+        const float p = qs_chance(&g->seen->known, match); glm_tree_follow(&t, path, GLM_BLOCK - 1, p, 1.0f - 0.7f*(1.0f - p));
+    }
     const double t2 = ms_now();
     if (glm_pass(g->e, t.tok, t.depth, t.anc, t.n, g->pos, g->acc, g->n_acc)) return -1;
     const double t3 = ms_now();
@@ -385,6 +419,7 @@ int glm_gen_step(glm_gen *g, int out[GLM_BLOCK], int (*is_end)(int)) {
         if (c >= t.n) break;
         row = c;
     }
+    if (match) qs_note(&g->seen->known, match, out[0] == path[0]);
     g->pos += g->n_acc;
     g->passes++; g->accepted += n;
     g->ms_draft += t1 - t0; g->ms_tree += t2 - t1; g->ms_pass += t3 - t2; g->ms_walk += ms_now() - t3;

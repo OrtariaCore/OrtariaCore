@@ -104,6 +104,24 @@ about 600 MB of memory traffic per draft. The main model still considers
 every token. The [Qwen4 guide](QWEN4_35B.md#generation-with-mtp) explains
 how this adapts to the text and how to measure the difference.
 
+## Drafts from the text itself
+
+When the last tokens already appear in the question or the answer, what followed
+them there is proposed again. It takes no second model and no GPU memory, and
+helps when an answer repeats its question: a corrected text, edited code.
+
+| Model | Default | Setting | Correcting 600 words | Chat |
+|---|---|---|---:|---:|
+| Qwen4-35B, with its predictor | on | `DS4_QWEN4_SUFFIX=0` turns it off | +21 % | +0.2 % |
+| Mistral 5, with `--mtp` | on at temperature 0 | `DS4_M5_LOOKUP=1` always, `0` never | +19 % | +0.5 % |
+| Glimmer, with its draft model | off | `DS4_GLIMMER_LOOKUP=1` turns it on | +11 % | -0.5 % |
+
+Tokens per second on an RTX 3090 at temperature 0, median of four runs, three
+chat questions. The chat figures are within the noise of the measure, except for
+Glimmer. The text was the same with and without for Qwen4 and Mistral 5. It was
+not for Glimmer, where another shape of the draft tree rounds differently: two
+of its four texts changed.
+
 ## Qwen3.8: built-in MTP
 
 Both Qwen3.8 downloads include MTP and native BF16 n-grams in the main GGUF.

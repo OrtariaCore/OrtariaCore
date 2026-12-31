@@ -105,6 +105,14 @@ void glm_tree_build(glm_tree *t, int anchor, const glm_lattice *l, const glm_sam
 // Samples a token from the candidates of a row, in raw logits.
 int  glm_sample(const glm_cand *c, const glm_sampling *s, uint64_t step);   // step: index of the draw in the sequence
 
+// What the text already holds is proposed again when its last words come back: text is where the caller keeps the tokens of
+// the prompt and of the reply, all those before the anchor at each step.  It takes the place of the least likely nodes of a
+// tree, never more rows, so a pass costs the same.  Off unless DS4_GLIMMER_LOOKUP=1: +11 % on the correction of a text, and another
+// place in the tree rounds a row otherwise, so the text at temperature 0 can be another one.
+struct glm_seen *glm_seen_new(const int *text);
+void glm_seen_free(struct glm_seen *s);
+void glm_tree_follow(glm_tree *t, const int *path, int n, float first, float next);     // first, next: the chance of path[0], then of each token after a right one
+
 typedef struct {
     glm_engine *e;
     glm_sampling smp;
@@ -112,6 +120,7 @@ typedef struct {
     int anchor, pos;                    // next token to feed, committed positions (acc included)
     int acc[GLM_BLOCK], n_acc;           // rows of the last pass that the engine still has to commit
     glm_pace pace;
+    struct glm_seen *seen;              // set after the start: proposals from the text itself, or null
     struct glg *guide; int state;       // constraint and its state after the anchor, or null
     long passes, accepted, reads;       // reads: rows whose logits a constraint had to read
     double ms_draft, ms_tree, ms_pass, ms_walk;
