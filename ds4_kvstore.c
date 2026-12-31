@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -497,6 +498,79 @@ bool ds4_kvstore_read_entry_file(const char *path, const char sha[41],
     return true;
 }
 
+/* A checkpoint, or one that a save did not finish: <sha>.kv.tmp.<pid>. */
+static bool kv_checkpoint_name(const char *name, bool *unfinished) {
+    char sha[41], head[44];
+    const size_t n = strlen(name);
+    *unfinished = n > 48 && !strncmp(name + 43, ".tmp.", 5) &&
+                  strspn(name + 48, "0123456789") == n - 48;
+    if (n != 43 && !*unfinished) return false;
+    memcpy(head, name, 43);
+    head[43] = '\0';
+    return ds4_kvstore_sha_hex_name(head, sha);
+}
+
+enum { KV_WALK_COUNT, KV_WALK_ERASE, KV_WALK_OPEN };
+
+/* KV_WALK_OPEN: the files of an older version lose the rights of others, and
+ * the unfinished ones of a server that died go away. */
+static int kv_walk(ds4_kvstore *kc, int what, int *files, uint64_t *bytes) {
+    int left = 0;
+    *files = 0;
+    *bytes = 0;
+    DIR *d = kc->enabled ? opendir(kc->dir) : NULL;
+    if (!d) return kc->enabled && errno != ENOENT;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        bool unfinished;
+        struct stat st;
+        if (!kv_checkpoint_name(de->d_name, &unfinished)) continue;
+        char *path = ds4_kvstore_path_join(kc->dir, de->d_name);
+        if (lstat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+            if (what == KV_WALK_OPEN) {
+#ifndef _WIN32
+                if (!unfinished && st.st_mode & 077) (void)chmod(path, 0600);
+#endif
+                if (unfinished && time(NULL) - st.st_mtime > 3600) (void)unlink(path);
+            } else if (what == KV_WALK_ERASE && unlink(path) != 0) {
+                left++;
+            } else {
+                (*files)++;
+                *bytes += (uint64_t)st.st_size;
+            }
+        }
+        free(path);
+    }
+    closedir(d);
+    return left;
+}
+
+void ds4_kvstore_usage(ds4_kvstore *kc, int *files, uint64_t *bytes) {
+    kv_walk(kc, KV_WALK_COUNT, files, bytes);
+}
+
+int ds4_kvstore_erase(ds4_kvstore *kc, int *files, uint64_t *bytes) {
+    const int left = kv_walk(kc, KV_WALK_ERASE, files, bytes);
+    ds4_kvstore_clear(kc);
+    kc->continued_last_store_tokens = 0;
+    return left;
+}
+
+/* Checkpoints hold what was said: only their owner reads them, wherever the
+ * directory is. */
+static FILE *kv_create_private(const char *path) {
+    (void)unlink(path);
+    const int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return NULL;
+    FILE *fp = fdopen(fd, "wb");
+    if (!fp) {
+        const int e = errno;
+        close(fd);
+        errno = e;
+    }
+    return fp;
+}
+
 static void kv_cache_refresh(ds4_kvstore *kc) {
     if (!kc->enabled) return;
     ds4_kvstore_clear(kc);
@@ -661,6 +735,9 @@ bool ds4_kvstore_open(ds4_kvstore *kc, const char *dir, uint64_t budget_mb,
     kc->budget_bytes = budget_mb * 1024ull * 1024ull;
     kc->reject_different_quant = reject_different_quant;
     kc->opt = opt;
+    int files;
+    uint64_t bytes;
+    kv_walk(kc, KV_WALK_OPEN, &files, &bytes);
     ds4_kvstore_evict(kc, NULL, 0, NULL);
     kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
             "%s: KV disk cache %s (budget=%llu MiB, cross-quant=%s, min=%d, cold_max=%d, continued=%d, trim=%d, align=%d, hit_half_life=%llus)",
@@ -1092,7 +1169,7 @@ bool ds4_kvstore_store_live_prefix_text(ds4_kvstore *kc,
     kv_buf_printf(&tmpb, "%s.tmp.%ld", path, (long)getpid());
     char *tmp = kv_buf_take(&tmpb);
     const double save_t0 = kv_now_sec();
-    FILE *fp = fopen(tmp, "wb");
+    FILE *fp = kv_create_private(tmp);
     if (!fp) {
         kv_logf(kc, DS4_KVSTORE_LOG_KVCACHE,
                 "%s: kv cache failed to create %s: %s save=%.1f ms",

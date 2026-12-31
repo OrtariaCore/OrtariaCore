@@ -838,6 +838,7 @@ typedef struct {
     bool stream;
     bool stream_include_usage;
     bool ignore_eos;
+    bool ephemeral;             /* nothing of this conversation goes to the disk */
     int cache_read_tokens;
     int cache_write_tokens;
     ds4_think_mode think_mode;
@@ -4376,10 +4377,15 @@ static void anthropic_prepare_live_continuation(server *s, request *r,
         render_request_live_tool_tail(s, r, msgs, tail_start, &r->anthropic_live_call_ids);
 }
 
-/* Each API accepts the same sampling controls and ignores unknown fields. */
-static bool request_parse_sampling_or_skip(const char **p, const char *key,
-                                           ds4_sampling_options *o) {
-    if (!strcmp(key, "temperature")) {
+/* Each API accepts the same sampling controls and ignores unknown fields.
+ * "ephemeral" is one of ours; a value that is not a boolean is an error, for
+ * the client believes that nothing is written. */
+static bool request_parse_common_or_skip(const char **p, const char *key, request *r) {
+    ds4_sampling_options *o = &r->sampling;
+    if (!strcmp(key, "ephemeral")) {
+        json_ws(p);
+        return json_lit(p, "null") || json_bool(p, &r->ephemeral);
+    } else if (!strcmp(key, "temperature")) {
         double v = 0.0;
         if (!json_number(p, &v)) return false;
         o->temperature = (float)v;
@@ -4526,7 +4532,7 @@ static bool parse_chat_request(ds4_engine *e, server *s, const char *body, int d
                 free(key);
                 goto bad;
             }
-        } else if (!request_parse_sampling_or_skip(&p, key, &r->sampling)) {
+        } else if (!request_parse_common_or_skip(&p, key, r)) {
             free(key);
             goto bad;
         }
@@ -4710,7 +4716,7 @@ static bool parse_anthropic_request(ds4_engine *e, server *s, const char *body, 
                 free(key);
                 goto bad;
             }
-        } else if (!request_parse_sampling_or_skip(&p, key, &r->sampling)) {
+        } else if (!request_parse_common_or_skip(&p, key, r)) {
             free(key);
             goto bad;
         }
@@ -5707,7 +5713,7 @@ static bool parse_responses_request(ds4_engine *e, server *s, const char *body, 
                 request_free(r);
                 return false;
             }
-        } else if (!request_parse_sampling_or_skip(&p, key, &r->sampling)) {
+        } else if (!request_parse_common_or_skip(&p, key, r)) {
             free(key);
             goto bad;
         }
@@ -5912,7 +5918,7 @@ static bool parse_completion_request(ds4_engine *e, const char *body, int def_to
                 free(key);
                 goto bad;
             }
-        } else if (!request_parse_sampling_or_skip(&p, key, &r->sampling)) {
+        } else if (!request_parse_common_or_skip(&p, key, r)) {
             free(key);
             goto bad;
         }
@@ -10275,6 +10281,9 @@ struct server_slot {
     live_tool_state anthropic_live;
     visible_live_state thinking_live;
     int continued_last_store_tokens;
+    /* The live conversation is not to be written: its last request was
+     * ephemeral, or everything was erased since.  Under kv_mu. */
+    bool unsaved;
     /* Wall time of the last completed job on this slot, stamped by the slot
      * worker; drives the staleness tiers in job_slot_score(). */
     time_t last_used;
@@ -11590,13 +11599,12 @@ static bool kv_cache_store_live_prefix_text(server *s, server_slot *slot,
         return false;
     }
     pthread_mutex_lock(&s->kv_mu);
-    bool ok = ds4_kvstore_store_live_prefix_text(&s->kv, s->engine,
-                                                  slot->session,
-                                                  tokens, store_len, reason,
-                                                  cache_text_override,
-                                                  cache_text_ext,
-                                                  cache_text_key,
-                                                  &hooks, err, sizeof(err));
+    bool ok = !slot->unsaved &&
+        ds4_kvstore_store_live_prefix_text(&s->kv, s->engine, slot->session,
+                                           tokens, store_len, reason,
+                                           cache_text_override, cache_text_ext,
+                                           cache_text_key, &hooks,
+                                           err, sizeof(err));
     pthread_mutex_unlock(&s->kv_mu);
     pthread_mutex_unlock(&s->inference_mu);
     return ok;
@@ -11716,13 +11724,26 @@ static void kv_cache_discard_failed_disk_entry(server *s, server_slot *slot,
     pthread_mutex_unlock(&s->inference_mu);
 }
 
+static bool kv_cache_slot_unsaved(server *s, server_slot *slot) {
+    pthread_mutex_lock(&s->kv_mu);
+    const bool unsaved = slot->unsaved;
+    pthread_mutex_unlock(&s->kv_mu);
+    return unsaved;
+}
+
+static void kv_cache_slot_set_unsaved(server *s, server_slot *slot, bool unsaved) {
+    pthread_mutex_lock(&s->kv_mu);
+    slot->unsaved = unsaved;
+    pthread_mutex_unlock(&s->kv_mu);
+}
+
 static void kv_cache_maybe_store_continued(server *s, server_slot *slot) {
     if (!s || !slot) return;
     kv_disk_cache *kc = &s->kv;
     const ds4_tokens *tokens = ds4_session_tokens(slot->session);
     if (!tokens) return;
     const int target = kv_cache_slot_continued_target(s, slot, tokens->len);
-    if (target == 0) return;
+    if (target == 0 || kv_cache_slot_unsaved(s, slot)) return;
     if (kv_cache_store_live_prefix(s, slot, tokens, target, "continued")) {
         (void)kc;
         kv_cache_slot_note_store(slot, target);
@@ -12294,7 +12315,7 @@ static uint64_t trace_begin(
         const char *cache_source,
         int disk_cached,
         const char *disk_path) {
-    if (!s->trace) return 0;
+    if (!s->trace || j->req.ephemeral) return 0;
 
     pthread_mutex_lock(&s->trace_mu);
     uint64_t id = ++s->trace_seq;
@@ -13939,6 +13960,8 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
          * would silently discard the newer conversation state. */
         kv_cache_store_current(s, slot, "evict");
     }
+    /* From here on the slot holds this conversation, not the previous one. */
+    kv_cache_slot_set_unsaved(s, slot, j->req.ephemeral);
     if (!multimodal && cached == 0) {
         disk_cached = kv_cache_try_load(s, slot, &j->req, &effective_prompt,
                                         &disk_cache_path,
@@ -14036,7 +14059,7 @@ static void generate_job_inner(server *s, server_slot *slot, job *j) {
 
     int cold_store_len = 0;
     if (!multimodal && cached == 0 &&
-        s->kv.enabled &&
+        s->kv.enabled && !j->req.ephemeral &&
         prompt_for_sync->len >= s->kv.opt.min_tokens &&
         s->kv.opt.cold_max_tokens > 0 &&
         prompt_for_sync->len <= s->kv.opt.cold_max_tokens)
@@ -15623,6 +15646,36 @@ static bool send_model(server *s, int fd, const char *id) {
     return ok;
 }
 
+/* GET /v1/kv-cache: what the conversations take on the disk.  DELETE: they all go,
+ * and those that are live are not written until a request continues them. */
+static void kv_cache_report(server *s, bool erase, buf *b) {
+    int files = 0, left = 0;
+    uint64_t bytes = 0;
+    pthread_mutex_lock(&s->kv_mu);
+    if (erase) {
+        for (int i = 0; i < s->slot_count; i++) s->slots[i].unsaved = true;
+        left = ds4_kvstore_erase(&s->kv, &files, &bytes);
+    } else {
+        ds4_kvstore_usage(&s->kv, &files, &bytes);
+    }
+    const uint64_t limit = s->kv.enabled ? s->kv.budget_bytes : 0;
+    pthread_mutex_unlock(&s->kv_mu);
+    buf_printf(b, "{\"object\":\"kv_cache\",\"enabled\":%s,", s->kv.enabled ? "true" : "false");
+    if (erase) buf_printf(b, "\"deleted\":%s,", left ? "false" : "true");
+    buf_printf(b, "\"files\":%d,\"bytes\":%llu,\"limit_bytes\":%llu}", files,
+               (unsigned long long)bytes, (unsigned long long)limit);
+    if (erase)
+        server_log(DS4_LOG_KVCACHE, "ds4-server: kv cache erased files=%d size=%.2f MiB left=%d",
+                   files, (double)bytes / (1024.0 * 1024.0), left);
+}
+
+static void send_kv_cache(server *s, int fd, bool erase) {
+    buf b = {0};
+    kv_cache_report(s, erase, &b);
+    http_response(fd, s->enable_cors, 200, "application/json", b.ptr);
+    buf_free(&b);
+}
+
 static bool send_models(server *s, int fd) {
     buf b = {0};
     buf_puts(&b, "{\"object\":\"list\",\"data\":[");
@@ -15777,6 +15830,13 @@ static void *client_main(void *arg) {
 
     if (!strcmp(hr.method, "GET") && !strcmp(hr.path, "/v1/models")) {
         send_models(s, fd);
+        http_request_free(&hr);
+        goto done;
+    }
+    if (!strcmp(hr.path, "/v1/kv-cache") &&
+        (!strcmp(hr.method, "GET") || !strcmp(hr.method, "DELETE")))
+    {
+        send_kv_cache(s, fd, hr.method[0] == 'D');
         http_request_free(&hr);
         goto done;
     }
@@ -22747,6 +22807,108 @@ static void test_kv_cache_lookup_uses_longest_text_prefix(void) {
     rmdir(dir);
 }
 
+static void test_ephemeral_is_read_by_every_api(void) {
+    static const struct { const char *value; bool ok, want; } cases[] = {
+        {"true", true, true}, {"false", true, false}, {"null", true, false},
+        {"\"true\"", false, false}, {"1", false, false},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *p = cases[i].value;
+        request one = {0};
+        TEST_ASSERT(request_parse_common_or_skip(&p, "ephemeral", &one) == cases[i].ok);
+        TEST_ASSERT(one.ephemeral == cases[i].want);
+        if (cases[i].ok) continue;                      /* a whole request needs a model */
+        for (int api = 0; api < 4; api++) {
+            char body[256], err[160] = {0};
+            request r;
+            snprintf(body, sizeof(body), "{\"max_tokens\":1,\"ephemeral\":%s,%s}", cases[i].value,
+                     api == 3 ? "\"prompt\":\"x\"" : api == 2 ? "\"input\":\"x\"" :
+                     "\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]");
+            const bool ok =
+                api == 0 ? parse_chat_request(NULL, NULL, body, 16, 1024, &r, err, sizeof(err)) :
+                api == 1 ? parse_anthropic_request(NULL, NULL, body, 16, 1024, &r, err, sizeof(err)) :
+                api == 2 ? parse_responses_request(NULL, NULL, body, 16, 1024, &r, err, sizeof(err)) :
+                           parse_completion_request(NULL, body, 16, 1024, &r, err, sizeof(err));
+            TEST_ASSERT(!ok);
+        }
+    }
+}
+
+static void test_kv_cache_erase(void) {
+    char tmpl[] = "/tmp/ds4-kv-erase-test.XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    TEST_ASSERT(dir != NULL);
+    if (!dir) return;
+    test_kv_text_stub_file(dir, "one", KV_REASON_COLD, 512, 0);
+    test_kv_text_stub_file(dir, "two", KV_REASON_SHUTDOWN, 512, 0);
+    static const char *const others[] = {
+        "0123456789012345678901234567890123456789.kv.tmp.77",
+        "0123456789012345678901234567890123456789.kv.tmp.x",
+        "notes.kv", "lock",
+    };
+    char *path[4];
+    for (int i = 0; i < 4; i++) {
+        path[i] = path_join(dir, others[i]);
+        FILE *fp = fopen(path[i], "wb");
+        TEST_ASSERT(fp != NULL);
+        if (fp) {
+            fputs("x", fp);
+            fclose(fp);
+        }
+    }
+
+    server s = {0};
+    server_slot slots[2] = {{0}};
+    pthread_mutex_init(&s.kv_mu, NULL);
+    s.slots = slots;
+    s.slot_count = 2;
+    TEST_ASSERT(kv_cache_open(&s.kv, dir, 64, false, kv_cache_default_options()));
+
+    /* What an older version left readable by others no longer is. */
+    DIR *d = opendir(dir);
+    int seen = 0;
+    for (struct dirent *de; d && (de = readdir(d)) != NULL; ) {
+        char sha[41];
+        struct stat st;
+        if (!ds4_kvstore_sha_hex_name(de->d_name, sha)) continue;
+        char *file = path_join(dir, de->d_name);
+        TEST_ASSERT(stat(file, &st) == 0 && (st.st_mode & 0777) == 0600);
+        seen++;
+        free(file);
+    }
+    if (d) closedir(d);
+    TEST_ASSERT(seen == 2);
+
+    buf b = {0};
+    kv_cache_report(&s, false, &b);
+    TEST_ASSERT(strstr(b.ptr, "\"enabled\":true,\"files\":3,") != NULL);
+    TEST_ASSERT(strstr(b.ptr, "\"limit_bytes\":67108864}") != NULL);
+    TEST_ASSERT(!slots[0].unsaved && !slots[1].unsaved);
+    b.len = 0;
+    kv_cache_report(&s, true, &b);
+    TEST_ASSERT(strstr(b.ptr, "\"deleted\":true,\"files\":3,") != NULL);
+    TEST_ASSERT(slots[0].unsaved && slots[1].unsaved);
+    b.len = 0;
+    kv_cache_report(&s, false, &b);
+    TEST_ASSERT(strstr(b.ptr, "\"files\":0,\"bytes\":0,") != NULL);
+    for (int i = 0; i < 4; i++) {                       /* not ours: they stay */
+        TEST_ASSERT((access(path[i], F_OK) == 0) == (i != 0));
+        unlink(path[i]);
+        free(path[i]);
+    }
+    buf_free(&b);
+    kv_cache_close(&s.kv);
+
+    server off = {0};                                   /* no cache: nothing to erase */
+    pthread_mutex_init(&off.kv_mu, NULL);
+    kv_cache_report(&off, true, &b);
+    TEST_ASSERT(strstr(b.ptr, "\"enabled\":false,\"deleted\":true,\"files\":0,") != NULL);
+    buf_free(&b);
+    pthread_mutex_destroy(&off.kv_mu);
+    pthread_mutex_destroy(&s.kv_mu);
+    TEST_ASSERT(rmdir(dir) == 0);
+}
+
 static void test_kv_cache_lookup_rejects_wrong_model(void) {
     char tmpl[] = "/tmp/ds4-kv-model-id-test.XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -24223,6 +24385,8 @@ static void ds4_server_unit_tests_run(void) {
     test_tool_marker_state_ignores_orphan_end();
     test_canonical_rewrite_rebuilds_when_live_tail_changes();
     test_kv_cache_store_len_uses_configured_boundary();
+    test_ephemeral_is_read_by_every_api();
+    test_kv_cache_erase();
     test_kv_cache_chat_anchor_uses_last_user_before_assistant();
     test_kv_cache_chat_anchor_ignores_multiturn_tail();
     test_kv_cache_continued_uses_aligned_frontiers();

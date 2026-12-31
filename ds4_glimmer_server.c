@@ -137,7 +137,7 @@ static void bad(const server *s, int fd, const char *msg) { fail(s, fd, 400, "in
 
 // ---- request ----------------------------------------------------------------------------------
 typedef struct {
-    glm_sampling smp; int max_tokens; bool stream, usage, parallel;
+    glm_sampling smp; int max_tokens; bool stream, usage, parallel, ephemeral;      // ephemeral: nothing goes to the disk
     char *stop[8]; int nstop; size_t longest;                      // strings owned by the JSON tree
     const glj *tools;
     bool guided; glg_opts want;                                    // what the output must follow
@@ -177,6 +177,8 @@ static bool read_request(const server *s, const glj *j, chat_req *r, char *err, 
     if (max2 > 0) max = max2;
     r->max_tokens = (int)fmin(max, s->o.ctx);
     x = glj_get(j, "stream"); r->stream = x && x->num;
+    x = glj_get(j, "ephemeral"); r->ephemeral = x && x->num;
+    if (x && x->type != GLJ_BOOL && x->type != GLJ_NULL) { snprintf(err, nerr, "ephemeral must be a boolean"); return false; }
     x = glj_get(glj_get(j, "stream_options"), "include_usage"); r->usage = x && x->num;
     x = glj_get(j, "parallel_tool_calls"); r->parallel = !(x && x->type == GLJ_BOOL && !x->num);
     x = glj_get(j, "stop");
@@ -503,6 +505,7 @@ static void chat(request *q, glj *j) {
     if (atomic_load(&s->dead)) { q->locked = false; pthread_mutex_unlock(&s->lock); fail(s, fd, 503, "server_error", "the GPU engine failed, restart the server"); return; }
     const double t0 = ms(); double seen = 0; int keep = glk_common(s->hist, s->nhist, s->pics, s->npics, tok, n - 1, pics, np), done, next = 0, made = 0; glm_gen g; bool gpu_ok = true, eot = false, gone = false;
     if (s->kept && keep + 64 < s->asked) save(s, s->hist, s->nhist, s->pics, s->npics, 0, true);       // another conversation: this one may come back
+    if (s->kept) glk_secret(s->kept, r.ephemeral);                  // from here on the cache holds this conversation
     if (s->low && keep < s->low + GLM_WINDOW) keep = 0;             // the local layers look GLM_WINDOW positions back
     const int live = keep;
     if (s->kept) { keep = glk_restore(s->kept, tok, n, pics, np, live, &s->low); if (keep < 0) keep = 0; }
@@ -599,6 +602,14 @@ static void route(request *q, const char *method, char *path) {
     if (get && !strcmp(p, "/models")) {
         glt_printf(&b, "{\"object\":\"list\",\"data\":[{\"id\":\"%s\",\"object\":\"model\",\"created\":%ld,\"owned_by\":\"ds4\",\"context_length\":%d%s}]}", s->o.name, (long)time(NULL), s->o.ctx,
             s->o.vision ? ",\"architecture\":{\"input_modalities\":[\"text\",\"image\"],\"output_modalities\":[\"text\"]}" : "");
+        reply(s, fd, 200, b.p, b.n); return;
+    }
+    if (!strcmp(p, "/kv-cache") && (get || !strcmp(method, "DELETE"))) {       // the conversations on disk: their size, or all of them deleted
+        int files = 0, left = 0; uint64_t bytes = 0;
+        if (s->kept) { if (get) glk_usage(s->kept, &files, &bytes); else left = glk_clear(s->kept, &files, &bytes); }
+        glt_printf(&b, "{\"object\":\"kv_cache\",\"enabled\":%s,", s->kept ? "true" : "false");
+        if (!get) glt_printf(&b, "\"deleted\":%s,", left ? "false" : "true");
+        glt_printf(&b, "\"files\":%d,\"bytes\":%llu,\"limit_bytes\":%llu}", files, (unsigned long long)bytes, s->kept ? (unsigned long long)s->o.cache_mib << 20 : 0ull);
         reply(s, fd, 200, b.p, b.n); return;
     }
     const bool is_chat = !strcmp(p, "/chat/completions"), tokz = !strcmp(p, "/tokenize"), tmpl = !strcmp(p, "/apply-template");

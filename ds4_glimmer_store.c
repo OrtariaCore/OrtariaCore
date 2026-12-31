@@ -53,6 +53,7 @@ struct glk {
     int saved, saved_low;                                       // the same for a state
     bool told, blind;                                           // under disk: a file that cannot be deleted was reported; some states cannot be read
     bool on, stop, cancel, copying, copied;                     // copied: only the disk is still at work
+    bool secret;                                                // the live conversation is not written
     int *tok, n, low, nim, ring, glob, floor;                   // the save in progress, next positions to copy, lowest one written since
     glk_image im[64];
     double retry;
@@ -413,7 +414,7 @@ bool glk_save(glk *k, const int *tok, int n, const glk_image *im, int nim, int l
     while (wait && k->on) pthread_cond_wait(&k->cv, &k->mu);
     if (low < n - GLM_RING) low = n - GLM_RING;
     if (low < 0) low = 0;
-    const bool go = !k->on && now() >= k->retry && n >= GLK_MIN && (!low || n - low >= GLM_WINDOW) && nim <= 64;
+    const bool go = !k->on && !k->secret && now() >= k->retry && n >= GLK_MIN && (!low || n - low >= GLM_WINDOW) && nim <= 64;
     if (go) {
         memcpy(k->tok, tok, (size_t)n*sizeof *tok); k->n = n; k->low = k->ring = low; k->nim = nim;
         for (int i = 0; i < nim; i++) k->im[i] = im[i];
@@ -422,6 +423,22 @@ bool glk_save(glk *k, const int *tok, int n, const glk_image *im, int nim, int l
     }
     pthread_mutex_unlock(&k->mu);
     return go;
+}
+void glk_secret(glk *k, bool yes) { pthread_mutex_lock(&k->mu); k->secret = yes; pthread_mutex_unlock(&k->mu); }
+void glk_usage(glk *k, int *files, uint64_t *bytes) {
+    pthread_mutex_lock(&k->disk); *files = k->nst + k->nsg; *bytes = used_bytes(k); pthread_mutex_unlock(&k->disk);
+}
+int glk_clear(glk *k, int *files, uint64_t *bytes) {
+    pthread_mutex_lock(&k->mu); k->secret = true;
+    while (k->on) { k->cancel = true; pthread_cond_wait(&k->cv, &k->mu); }
+    pthread_mutex_unlock(&k->mu);
+    pthread_mutex_lock(&k->disk); const int had = k->nst + k->nsg; const uint64_t took = used_bytes(k);
+    pthread_mutex_lock(&k->mu); k->nlive = k->saved = k->saved_low = k->floor = 0; pthread_mutex_unlock(&k->mu);
+    for (int i = k->nst - 1; i >= 0; i--) drop_state(k, i);
+    for (int i = 0; i < k->nsg; i++) k->sg[i].hold = false;
+    sweep(k); const int left = k->nst + k->nsg; *files = had - left; *bytes = took - used_bytes(k);
+    pthread_mutex_unlock(&k->disk); fsync(k->dir); k->say("%d files deleted on request, %.1f GiB, %d left", *files, (double)*bytes/1073741824, left);
+    return left;
 }
 int glk_saved(const glk *k) {
     pthread_mutex_lock((pthread_mutex_t *)&k->mu); const int n = k->saved; pthread_mutex_unlock((pthread_mutex_t *)&k->mu);

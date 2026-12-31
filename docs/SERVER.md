@@ -160,8 +160,36 @@ Mistral 5 checkpoints also carry a fingerprint of their weights, draft included,
 which is always checked: one of another model, or without a fingerprint, is
 ignored with a message, its file is kept, and the prompt is read again.
 
-Cache files contain prompt text and model state: treat the directory as
-private. It is disposable; stop the server before clearing it.
+The live conversation is also saved when the server stops (`SIGTERM` or Ctrl-C),
+so the next start goes on from there. Prompts under 512 tokens, 4,096 with
+Glimmer, are read again instead, and so are conversations with images on Qwen4
+and Mistral 5.
+
+Cache files contain prompt text and model state. They are readable by their
+owner only, and files left by an older version are made so at the start.
+
+A request with `"ephemeral": true` leaves nothing on the disk: no cache file, not
+even at the stop, and no `--trace` entry. The four APIs take the field, and
+Glimmer in chat completions. It covers the whole conversation the request sends,
+so put it in every request of that conversation. It may still read a file
+written before, and the live state stays in memory until another conversation
+takes its place.
+
+`GET /v1/kv-cache` tells what the cache takes, and `DELETE /v1/kv-cache` erases it
+while the server runs:
+
+```sh
+curl -X DELETE http://127.0.0.1:8000/v1/kv-cache
+# {"object":"kv_cache","enabled":true,"deleted":true,"files":3,"bytes":412000000,"limit_bytes":8589934592}
+```
+
+The answer to `DELETE` counts what it erased. `deleted` is false when a file
+could not be.
+
+What is live at that moment is not written afterwards either, unless its
+conversation goes on. Files are deleted, not overwritten: use an encrypted disk
+if someone may read the drive itself. A web page of another origin cannot call
+`DELETE`, even with `--cors`.
 
 ## Tool history and debugging
 

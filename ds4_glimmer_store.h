@@ -15,6 +15,13 @@ int  glk_common(const int *a, int na, const glk_image *ia, int nia, const int *b
 glk *glk_open(const char *dir, long mib, glm_engine *e, int ctx, void (*say)(const char *fmt, ...), char *err, size_t nerr);
 void glk_close(glk *k, int seconds);                            // lets a save in progress end, for that long
 
+// The live conversation is not to be written, until told otherwise.
+void glk_secret(glk *k, bool yes);
+// Files and bytes there now.  glk_clear deletes them all, those of other models too, gives up the save in progress and makes
+// the live conversation secret; it says what is gone and returns how many files could not be deleted.
+void glk_usage(glk *k, int *files, uint64_t *bytes);
+int  glk_clear(glk *k, int *files, uint64_t *bytes);
+
 // Saves the first n tokens of the live conversation in the background.  low: lowest position the rings still hold.
 // False: nothing started.  wait: a save in progress is waited for, otherwise it wins.
 bool glk_save(glk *k, const int *tok, int n, const glk_image *im, int nim, int low, bool wait);

@@ -358,6 +358,8 @@ deleted, stays and counts in the limit. When the folder cannot be listed to the 
 does not tell the size of a file, nothing is deleted: the server says so at the start,
 then runs without this cache. A 100,000-token conversation takes
 about 0.65 GB, a million-token one 4.5 GB.
+A request with `"ephemeral": true` leaves nothing there, and `DELETE /v1/kv-cache` erases
+all of it: see [Disk KV cache](SERVER.md#disk-kv-cache).
 
 Images go through `/v1/chat/completions` as `image_url` parts holding a
 `data:` PNG or JPEG. An image takes at most 1,024 tokens: larger ones are

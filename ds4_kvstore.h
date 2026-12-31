@@ -128,6 +128,11 @@ bool ds4_kvstore_open(ds4_kvstore *kc, const char *dir, uint64_t budget_mb,
                       void (*log)(void *ud, ds4_kvstore_log_type type, const char *msg),
                       void *log_ud);
 void ds4_kvstore_close(ds4_kvstore *kc);
+/* Checkpoint files in the directory and the bytes they take. */
+void ds4_kvstore_usage(ds4_kvstore *kc, int *files, uint64_t *bytes);
+/* Deletes every checkpoint, of any model, and what an interrupted save left.
+ * files and bytes: what is gone.  Returns how many could not be deleted. */
+int ds4_kvstore_erase(ds4_kvstore *kc, int *files, uint64_t *bytes);
 void ds4_kvstore_clear(ds4_kvstore *kc);
 void ds4_kvstore_entry_free(ds4_kvstore_entry *e);
 
