@@ -10,7 +10,7 @@ permissions:
 jobs:
   windows:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -62,4 +62,11 @@ jobs:
           Write-Host "== uninstall : code $LASTEXITCODE"
           Start-Sleep 8
           Write-Host "== folder still there : $(Test-Path $dir)"
+          Write-Host '== features'
+          $e = ($env:WINDOW -replace '[^/]+$', '') + 'ESSAI-WINDOWS-V1.ps1'
+          curl.exe -fsSL -o "$t\features.ps1" $e
+          if ($LASTEXITCODE -eq 0) {
+            Start-Process "$t\window.exe" -ArgumentList '/quiet' -Wait
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$t\features.ps1" 2>&1 | Out-String -Width 200 | Write-Host
+          } else { Write-Host 'no features script' }
           exit 0
