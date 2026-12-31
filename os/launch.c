@@ -12,6 +12,7 @@
  *   DS4_WIN_VRAM_RESERVE_MIB=n          Windows: what stays free of the card for the screen and the system.  512: SUPPOSED, never measured
  *   GLIMMER_SIZE=24|16|12               that version of Glimmer, whatever the card
  *   BIN=file                            another ds4-server
+ *   ORTARIA_LANG=fr|en                  the language of the messages; else the one of the system: French, or English for all others
  *   ORTARIA_SIMULATE="kind=nvidia free=15825 total=16303 ram=26000 cores=8 avx2=1 bus=16000 gfx=100302 windows=1"      another PC, for the tests
  * For the application (app/), which asks this program instead of keeping figures of its own:
  *   ORTARIA_ENGINE=folder               where ds4-server and assets are, when it is not beside this program
@@ -56,7 +57,12 @@ extern char **environ;
 typedef long long num;
 
 /* ---- text and lists ---- */
-static void *get_memory(size_t n) { void *p = calloc(1, n ? n : 1); if (!p) { fputs("ortaria : plus de mémoire\n", stderr); exit(1); } return p; }
+static int french = 1;           /* the language of the system: set at the start */
+#define T(fr, en) (french ? fr : en)
+#ifndef ME
+#define ME "ortaria"
+#endif
+static void *get_memory(size_t n) { void *p = calloc(1, n ? n : 1); if (!p) { fputs(T(ME " : plus de mémoire\n", ME ": out of memory\n"), stderr); exit(1); } return p; }
 static char *vtext(const char *f, va_list a) {
     va_list b;
     va_copy(b, a);
@@ -173,7 +179,7 @@ static int sight(plan *p, const char *model, const char *name, const char **file
     const char *asked = value(&p->env, "VISION");
     *file = asked ? asked : in(folder_of(model), name);
     if (!strcmp(*file, "off") || (!asked && file_bytes(*file) < 0)) *file = "";
-    else if (size_of(*file) < 0) return no(p, "Lecture des images : fichier introuvable : %s (VISION=off : sans les images)", *file);
+    else if (size_of(*file) < 0) return no(p, T("Lecture des images : fichier introuvable : %s (VISION=off : sans les images)", "Images: file not found: %s (VISION=off: without images)"), *file);
     return 1;
 }
 
@@ -198,8 +204,8 @@ static char *nemo_file(const facts *f, plan *p, const char *dir) {
     list found = {0}, packed = {0};
     for (size_t i = 0; i < all.n; ++i) if (ends(all.v[i], ".gguf") && kind_in(all.v[i], kind)) { put(&found, all.v[i]); if (find(all.v[i], "m5r2")) put(&packed, all.v[i]); }
     if (packed.n) found = packed;
-    if (!found.n) return no(p, "Pas de fichier *%s*.gguf dans %s : c'est la version pour une carte avec %lld Mio libres.", kind, dir, f->free), NULL;
-    if (found.n > 1) return no(p, "Plusieurs versions %s dans %s, donnez celle à utiliser :%s", kind, dir, several(dir, &found)), NULL;
+    if (!found.n) return no(p, T("Pas de fichier *%s*.gguf dans %s : c'est la version pour une carte avec %lld Mio libres.", "No *%s*.gguf file in %s: the version for a card with %lld MiB free."), kind, dir, f->free), NULL;
+    if (found.n > 1) return no(p, T("Plusieurs versions %s dans %s, donnez celle à utiliser :%s", "Several %s versions in %s, give the one to use:%s"), kind, dir, several(dir, &found)), NULL;
     return in(dir, found.v[0]);
 }
 /* MiB of 24G or 24576M; 0: off; -1: not that. */
@@ -213,7 +219,7 @@ static num memcap(const char *s, int g_only) {
 static int nemochonk(const facts *f, plan *p, const char *bin, const char *model, const char *port, const char *ctx_asked) {
     list *const e = &p->env;
     const num free = f->free, bytes = size_of(model), gib = bytes / 1073741824;
-    if (bytes < 0) return no(p, "Modèle introuvable : %s", model);
+    if (bytes < 0) return no(p, T("Modèle introuvable : %s", "Model not found: %s"), model);
     num want, pool, mtp, chunk, ctx, requests; double small, large; int big = 0;
     if (free >= 29500) {
         big = 1; want = free; mtp = 512; chunk = 2048; ctx = 262144; small = 2; large = 8; requests = 1024;
@@ -224,17 +230,17 @@ static int nemochonk(const facts *f, plan *p, const char *bin, const char *model
     else if (free >= 10500) { want = 11264; pool = 6600; mtp = 40; chunk = 1024; ctx = 131072; small = 4.2; large = 0; requests = 256; }
     else if (free >= 8700 && f->amd) { want = 9216; pool = 4548; mtp = 40; chunk = 1024; ctx = 131072; small = 2.5; large = 0; requests = 256; }
     else if (free >= 6700) { want = 7168; pool = 2500; mtp = 40; chunk = 1024; ctx = 131072; small = 0.7; large = 0; requests = 256; }
-    else return lacks(p, "vram", 6700, free), no(p, "Il reste %lld Mio sur la carte, il en faut 6700.", free);
-    if (gib >= 29 && free < 10500 && !value(e, "MEMCAP")) return lacks(p, "vram", 10500, free), no(p, "Avec cette carte, ce fichier demande environ 28 Gio de RAM : prenez le plus petit (IQ2_XXS), ou donnez MEMCAP.");
+    else return lacks(p, "vram", 6700, free), no(p, T("Il reste %lld Mio sur la carte, il en faut 6700.", "%lld MiB free on the card: 6700 needed."), free);
+    if (gib >= 29 && free < 10500 && !value(e, "MEMCAP")) return lacks(p, "vram", 10500, free), no(p, T("Avec cette carte, ce fichier demande environ 28 Gio de RAM : prenez le plus petit (IQ2_XXS), ou donnez MEMCAP.", "With this card, this file needs about 28 GiB of RAM: take the smaller one (IQ2_XXS), or set MEMCAP."));
     if (gib >= 29 && pool == 6600) { pool = 7030; ctx = 45056; requests = 128; }
     int options = 1;
     if (free >= 21500 && !big) { options = !strcmp(or_else(e, "ALL_OPTIONS", "1"), "1"); if (options) pool = 17850; }
     num asked = ctx;
-    if (ctx_asked && *ctx_asked && (!to_number(ctx_asked, &asked) || asked <= 0)) return no(p, "Contexte : un nombre de tokens, pas « %s ».", ctx_asked);
+    if (ctx_asked && *ctx_asked && (!to_number(ctx_asked, &asked) || asked <= 0)) return no(p, T("Contexte : un nombre de tokens, pas « %s ».", "Context: a number of tokens, not \"%s\"."), ctx_asked);
     const num less = (free < want ? want - free : 0) + (asked - ctx) * 13 / 2048;
     pool -= less;
     const num most = free > want + 60 ? pool + free - want - 60 : pool;
-    if (pool < 1500) return no(p, "Contexte trop grand pour cette carte.");
+    if (pool < 1500) return no(p, T("Contexte trop grand pour cette carte.", "Context too large for this card."));
     if (!value(e, "DS4_M5_POOL_MIB")) keep_or_num(e, "DS4_M5_POOL_MAX_MIB", most);
     keep_or_num(e, "DS4_M5_POOL_MIB", pool); keep_or_num(e, "DS4_M5_MTP_SEED", mtp); keep_or_num(e, "PREFILL_CHUNK", chunk);
     double shadow = (gib >= 29 ? large : small) - (double)less / 1024;
@@ -270,10 +276,10 @@ static int nemochonk(const facts *f, plan *p, const char *bin, const char *model
     if (*vision) args(p, "--vision", vision, (char *)NULL);
     if (value(e, "KV_DIR")) args(p, "--kv-disk-dir", value(e, "KV_DIR"), "--kv-disk-space-mb", or_else(e, "KV_MB", "8192"), "--kv-cache-continued-interval-tokens", "32768", (char *)NULL);
     const num cap = memcap(or_else(e, "MEMCAP", "24G"), 0);
-    if (cap < 0) return no(p, "MEMCAP : un nombre de Gio, comme 24G, ou off.");
+    if (cap < 0) return no(p, T("MEMCAP : un nombre de Gio, comme 24G, ou off.", "MEMCAP: a number of GiB, like 24G, or off."));
     if (cap) keep_or_num(e, "DS4_WIN_RAM_CAP_MIB", cap);
-    say(p, "NemoChonk : %lld Mio libres sur la carte, %s Mio d'experts dessus, contexte %lld, doubles en RAM %s Gio%s, images : %s.", free, value(e, "DS4_M5_POOL_MIB"), asked, value(e, "DS4_M5_SHADOW_GIB"),
-        strcmp(or_else(e, "DS4_M5_CPU_EXPERTS", "0"), "0") ? ", une partie des experts sur le processeur" : "", *vision ? file_name(vision) : "non");
+    say(p, T("NemoChonk : %lld Mio libres sur la carte, %s Mio d'experts dessus, contexte %lld, doubles en RAM %s Gio%s, images : %s.", "NemoChonk: %lld MiB free on the card, %s MiB of experts on it, context %lld, second copies in RAM %s GiB%s, images: %s."), free, value(e, "DS4_M5_POOL_MIB"), asked, value(e, "DS4_M5_SHADOW_GIB"),
+        strcmp(or_else(e, "DS4_M5_CPU_EXPERTS", "0"), "0") ? T(", une partie des experts sur le processeur", ", part of the experts on the processor") : "", *vision ? file_name(vision) : T("non", "no"));
     return 1;
 }
 
@@ -287,23 +293,23 @@ static int qwen4(const facts *f, plan *p, const char *bin, const char *model, co
     else if (free >= 14000) { chunk = 1024; ctx = 32768; cached = 0; }
     else if (free >= 10500 || (free >= 8700 && f->amd)) { chunk = 512; ctx = 32768; cached = 1; }
     else if (free >= least_card) { chunk = 512; ctx = 16384; cached = 1; }
-    else return lacks(p, "vram", least_card, free), no(p, "Il reste %lld Mio sur la carte, il en faut %lld.", free, least_card);
-    if (size_of(model) < 0) return no(p, "Modèle introuvable : %s", model);
-    if (ctx_asked && *ctx_asked && (!to_number(ctx_asked, &ctx) || ctx <= 0)) return no(p, "Contexte : un nombre de tokens, pas « %s ».", ctx_asked);
+    else return lacks(p, "vram", least_card, free), no(p, T("Il reste %lld Mio sur la carte, il en faut %lld.", "%lld MiB free on the card: %lld needed."), free, least_card);
+    if (size_of(model) < 0) return no(p, T("Modèle introuvable : %s", "Model not found: %s"), model);
+    if (ctx_asked && *ctx_asked && (!to_number(ctx_asked, &ctx) || ctx <= 0)) return no(p, T("Contexte : un nombre de tokens, pas « %s ».", "Context: a number of tokens, not \"%s\"."), ctx_asked);
     num own_chunk = 0;
-    if (value(e, "CHUNK") && !to_number(value(e, "CHUNK"), &own_chunk)) return no(p, "CHUNK : un nombre.");
+    if (value(e, "CHUNK") && !to_number(value(e, "CHUNK"), &own_chunk)) return no(p, T("CHUNK : un nombre.", "CHUNK: a number."));
     if (own_chunk) chunk = own_chunk;
     const num whole = more ? 15812 : 15300;                                  /* from here on all the experts and the predictor are on the card */
 
     num ram = f->ram;
     const num cap = memcap(or_else(e, "MEMCAP", "off"), 1);
-    if (cap < 0) return no(p, "MEMCAP : un nombre de Gio, comme 24G.");
+    if (cap < 0) return no(p, T("MEMCAP : un nombre de Gio, comme 24G.", "MEMCAP: a number of GiB, like 24G."));
     if (cap && cap < ram) ram = cap;
     if (cap) keep_or_num(e, "DS4_WIN_RAM_CAP_MIB", cap);
     num need = !cached ? 4096 + (free < whole ? whole - free : 0) : free >= 10500 ? 8192 + (free < 11264 ? 11264 - free : 0) : 9608 + (free < 7168 ? 7168 - free : 0);
     if (cached) need += more;
     const num places = 640, least = need + 880;
-    if (ram < least) return lacks(p, "ram", least, ram), no(p, "Il reste %lld Mio de RAM, il en faut %lld avec %lld Mio sur la carte.  Fermez des programmes.", ram, least, free);
+    if (ram < least) return lacks(p, "ram", least, ram), no(p, T("Il reste %lld Mio de RAM, il en faut %lld avec %lld Mio sur la carte.  Fermez des programmes.", "%lld MiB of RAM left: %lld needed with %lld MiB on the card.  Close some programs."), ram, least, free);
     const char *lend = or_else(e, "LEND", cached && ram >= least + places ? "1" : "0");
     if (strcmp(lend, "0")) { set(e, "DS4_QWEN4_LEND", "1"); chunk = own_chunk ? own_chunk : 2048; need += places; }
     const num left = ram - need - 1536;
@@ -325,7 +331,7 @@ static int qwen4(const facts *f, plan *p, const char *bin, const char *model, co
         if (free >= whole) keep_or(e, "DS4_QWEN4_MTP", "1");
         else if (free >= 10500) keep_or(e, "DS4_QWEN4_MTP", "0");
         else if (!every && strcmp(or_else(e, "DS4_QWEN4_MTP", "0"), "0")) {
-            say(p, "DS4_QWEN4_MTP=%s laissé de côté : pas assez de mémoire pour lui.", value(e, "DS4_QWEN4_MTP"));
+            say(p, T("DS4_QWEN4_MTP=%s laissé de côté : pas assez de mémoire pour lui.", "DS4_QWEN4_MTP=%s ignored: not enough memory for it."), value(e, "DS4_QWEN4_MTP"));
             set(e, "DS4_QWEN4_MTP", "0");
         }
     }
@@ -340,7 +346,7 @@ static int qwen4(const facts *f, plan *p, const char *bin, const char *model, co
         const int all = free >= whole && strcmp(or_else(e, "DS4_QWEN4_MTP", "0"), "0");
         keep_or_num(e, "DS4_QWEN4_SPARE_MIB", f->reserve + (f->amd ? all ? 716 : 512 : all ? 204 : 384));
     }
-    say(p, "Qwen4 : %lld Mio libres sur la carte, %lld Mio de RAM, contexte %lld, table des n-grammes %s, brouillon : %s, images : %s.", free, ram, ctx, in_ram ? "en RAM" : "lue sur le disque", drafts ? file_name(draft) : "aucun", *vision ? file_name(vision) : "non");
+    say(p, T("Qwen4 : %lld Mio libres sur la carte, %lld Mio de RAM, contexte %lld, table des n-grammes %s, brouillon : %s, images : %s.", "Qwen4: %lld MiB free on the card, %lld MiB of RAM, context %lld, n-gram table %s, draft: %s, images: %s."), free, ram, ctx, in_ram ? T("en RAM", "in RAM") : T("lue sur le disque", "read from the disk"), drafts ? file_name(draft) : T("aucun", "none"), *vision ? file_name(vision) : T("non", "no"));
     return 1;
 }
 
@@ -357,33 +363,33 @@ static int glimmer(const facts *f, plan *p, const char *bin, const char *model, 
     const num spare = f->windows || f->reserve >= 256 ? 0 : 256 - f->reserve;                    /* what -c auto leaves, when no reserve holds it already */
     if (forced) {
         for (w = 0; w < 3 && atoll(forced) != glimmers[w].size; ++w) { }
-        if (w == 3) return no(p, "GLIMMER_SIZE : 24, 16 ou 12.");
+        if (w == 3) return no(p, T("GLIMMER_SIZE : 24, 16 ou 12.", "GLIMMER_SIZE: 24, 16 or 12."));
         if (value(e, "ORTARIA_FIT") && f->free < glimmers[w].small + spare)
-            return lacks(p, "vram", glimmers[w].small + spare, f->free), no(p, "Il reste %lld Mio sur la carte, cette version de Glimmer en demande %lld.", f->free, glimmers[w].small + spare);
+            return lacks(p, "vram", glimmers[w].small + spare, f->free), no(p, T("Il reste %lld Mio sur la carte, cette version de Glimmer en demande %lld.", "%lld MiB free on the card: this version of Glimmer needs %lld."), f->free, glimmers[w].small + spare);
     } else {
         for (w = 0; w < 3 && f->total < glimmers[w].least_total; ++w) { }
-        if (w == 3) return lacks(p, "vram_total", glimmers[2].least_total, f->total), no(p, "Cette carte a %lld Mio de mémoire : Muse Glimmer 1.5 30B demande une carte de 12 Go au moins.", f->total);
+        if (w == 3) return lacks(p, "vram_total", glimmers[2].least_total, f->total), no(p, T("Cette carte a %lld Mio de mémoire : Muse Glimmer 1.5 30B demande une carte de 12 Go au moins.", "This card has %lld MiB of memory: Muse Glimmer 1.5 30B needs a card of 12 GB or more."), f->total);
         const size_t size = w;
         if (w == 0 && f->free < 20000) w = 1;
         /* Windows: the screen is on the card, so nearly none has all of its memory free.  A shorter context, before smaller weights. */
         if (w == 1 && f->free < (fit ? glimmers[1].small + spare : glimmers[1].full)) w = 2;
         const num least = fit ? glimmers[2].small + spare : glimmers[2].full;
-        if (f->free < least) return lacks(p, "vram", least, f->free), no(p, "%lld Mio utilisables sur %lld de cette carte%s : Muse Glimmer 1.5 30B en demande %lld au moins.  Fermez ce qui s'en sert.", f->free, f->total,
-                                       f->reserve > 0 ? " (réserve pour l'écran déduite, DS4_WIN_VRAM_RESERVE_MIB)" : "", least);
-        if (w != size) say(p, "Il ne reste que %lld Mio sur la carte : version %lld Go au lieu de %lld.", f->free, glimmers[w].size, glimmers[size].size);
+        if (f->free < least) return lacks(p, "vram", least, f->free), no(p, T("%lld Mio utilisables sur %lld de cette carte%s : Muse Glimmer 1.5 30B en demande %lld au moins.  Fermez ce qui s'en sert.", "%lld MiB usable out of %lld on this card%s: Muse Glimmer 1.5 30B needs %lld at least.  Close what uses it."), f->free, f->total,
+                                       f->reserve > 0 ? T(" (réserve pour l'écran déduite, DS4_WIN_VRAM_RESERVE_MIB)", " (less what is kept for the screen, DS4_WIN_VRAM_RESERVE_MIB)") : "", least);
+        if (w != size) say(p, T("Il ne reste que %lld Mio sur la carte : version %lld Go au lieu de %lld.", "Only %lld MiB left on the card: the %lld GB version instead of the %lld GB one."), f->free, glimmers[w].size, glimmers[size].size);
     }
     const char *ctx = ctx_asked && *ctx_asked ? ctx_asked : value(e, "CTX"), *margin = value(e, "VRAM_MARGIN_MB");
     if (!ctx && fit && f->free < glimmers[w].full) {
         ctx = "auto";
         if (!margin) margin = text("%lld", f->reserve > 256 ? f->reserve : 256);
-        say(p, "Il faudrait %lld Mio pour un contexte de %s : le serveur prendra le plus grand qui tient, en laissant %s Mio.", glimmers[w].full, glimmers[w].ctx, margin);
+        say(p, T("Il faudrait %lld Mio pour un contexte de %s : le serveur prendra le plus grand qui tient, en laissant %s Mio.", "%lld MiB would be needed for a context of %s: the server will take the largest that fits, leaving %s MiB."), glimmers[w].full, glimmers[w].ctx, margin);
     }
     if (!ctx) ctx = glimmers[w].ctx;
     if (!model) model = value(e, "MODEL");
     if (!model) model = in(dir, glimmers[w].file);
     const char *draft = or_else(e, "DRAFT", in(dir, "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")), *vision = or_else(e, "VISION", in(dir, "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"));
     const char *const files[3] = {model, draft, vision};
-    for (int i = 0; i < 3; ++i) if (size_of(files[i]) < 0) return no(p, "Fichier introuvable : %s", files[i]);
+    for (int i = 0; i < 3; ++i) if (size_of(files[i]) < 0) return no(p, T("Fichier introuvable : %s", "File not found: %s"), files[i]);
     if (f->amd) set(e, "GLIMMER_ROCM", "1");
     set(e, "MODEL", model); set(e, "CTX", ctx);
     args(p, bin, "-m", model, "--mtp-model", draft, "--vision", vision, "--model-name", or_else(e, "NAME", "muse-glimmer"), "--host", or_else(e, "HOST", "127.0.0.1"),
@@ -392,7 +398,7 @@ static int glimmer(const facts *f, plan *p, const char *bin, const char *model, 
     const char *keep = value(e, "KEEP");
     if (!keep) keep = f->windows ? value(e, "LOCALAPPDATA") ? in(value(e, "LOCALAPPDATA"), "ds4") : "off" : in(or_else(e, "HOME", ""), ".cache" SEP "ds4");
     if (strcmp(keep, "off")) args(p, "--kv-disk-dir", keep, "--kv-disk-space-mb", or_else(e, "KEEP_MB", "32768"), (char *)NULL);
-    say(p, "Muse Glimmer : %lld Mio libres sur %lld, version %lld Go, contexte %s.", f->free, f->total, glimmers[w].size, !strcmp(ctx, "auto") ? "au plus grand" : ctx);
+    say(p, T("Muse Glimmer : %lld Mio libres sur %lld, version %lld Go, contexte %s.", "Muse Glimmer: %lld MiB free out of %lld, %lld GB version, context %s."), f->free, f->total, glimmers[w].size, !strcmp(ctx, "auto") ? T("au plus grand", "the largest that fits") : ctx);
     return 1;
 }
 
@@ -402,8 +408,8 @@ static char *qwen_file(plan *p, const char *dir) {
     const list all = names_in(dir);
     list found = {0};
     for (size_t i = 0; i < all.n; ++i) if (ends(all.v[i], "-00001-of-00002.gguf") && find(all.v[i], "qwen4")) put(&found, all.v[i]);
-    if (!found.n) return no(p, "Pas de fichier Qwen4*-00001-of-00002.gguf dans %s", dir), NULL;
-    if (found.n > 1) return no(p, "Plusieurs Qwen4 dans %s, donnez celui à utiliser :%s", dir, several(dir, &found)), NULL;
+    if (!found.n) return no(p, T("Pas de fichier Qwen4*-00001-of-00002.gguf dans %s", "No Qwen4*-00001-of-00002.gguf file in %s"), dir), NULL;
+    if (found.n > 1) return no(p, T("Plusieurs Qwen4 dans %s, donnez celui à utiliser :%s", "Several Qwen4 in %s, give the one to use:%s"), dir, several(dir, &found)), NULL;
     return in(dir, found.v[0]);
 }
 static int holds(int which, const char *dir) {                               /* some version of that model is in the folder */
@@ -430,7 +436,7 @@ static int choose(const facts *f, plan *p, int which, const char *model, const c
         bin = in(f->here, "ds4-server" EXE);
         if (f->windows && f->amd && file_bytes(in(f->here, "ds4-server-radeon" EXE)) >= 0) bin = in(f->here, "ds4-server-radeon" EXE);
     }
-    if (size_of(bin) < 0) return no(p, "ds4-server introuvable : %s.  Il se construit d'abord, à côté du lanceur.", bin);
+    if (size_of(bin) < 0) return no(p, T("ds4-server introuvable : %s.  Il se construit d'abord, à côté du lanceur.", "ds4-server not found: %s.  Build it first, beside the launcher."), bin);
     if (port && !*port) port = NULL;
     if (model && !*model) model = NULL;
     const char *dir = model && folder_there(model) ? model : NULL;
@@ -440,7 +446,7 @@ static int choose(const facts *f, plan *p, int which, const char *model, const c
         else if (!(dir = home_of(2, &p->env, f->here))) dir = or_else(&p->env, "MODELS", in(f->here, "models"));
         return glimmer(f, p, bin, model, dir, port, ctx);
     }
-    if (!model && !(dir = home_of(which, &p->env, f->here))) return no(p, "Aucun modèle %s dans %s", titles[which], or_else(&p->env, "MODELS", in(f->here, "models")));
+    if (!model && !(dir = home_of(which, &p->env, f->here))) return no(p, T("Aucun modèle %s dans %s", "No %s model in %s"), titles[which], or_else(&p->env, "MODELS", in(f->here, "models")));
     if (dir && !(model = which == 0 ? qwen_file(p, dir) : nemo_file(f, p, dir))) return 0;
     return which == 0 ? qwen4(f, p, bin, model, port, ctx) : nemochonk(f, p, bin, model, port, ctx);
 }
@@ -565,7 +571,7 @@ static int find_radeon(facts *f, list *env, num *chip, char **why) {
     static const wchar_t *const names[] = {L"amdhip64_7.dll", L"amdhip64_6.dll", L"amdhip64.dll"};
     HMODULE dll = NULL;
     for (int i = 0; i < 3 && !dll; ++i) dll = LoadLibraryW(names[i]);
-    if (!dll) { *why = text("Aucune carte : ni nvidia-smi, ni le pilote d'une Radeon (amdhip64_7.dll)."); return 0; }
+    if (!dll) { *why = text(T("Aucune carte : ni nvidia-smi, ni le pilote d'une Radeon (amdhip64_7.dll).", "No card: neither nvidia-smi nor the driver of a Radeon (amdhip64_7.dll).")); return 0; }
     union { FARPROC p; hip_number number; hip_rank rank; hip_memory memory; hip_card card; } number, use, memory, card;
     number.p = GetProcAddress(dll, "hipGetDeviceCount"); use.p = GetProcAddress(dll, "hipSetDevice");
     memory.p = GetProcAddress(dll, "hipMemGetInfo"); card.p = GetProcAddress(dll, "hipGetDevicePropertiesR0600");
@@ -619,7 +625,7 @@ static int start(const plan *p) {
     SetConsoleCtrlHandler(on_event, TRUE);
     if (!CreateProcessW(wide(p->args.v[0]), command_line(&p->args), NULL, NULL, TRUE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, environment_block(&p->env), NULL, &s, &child)) {
         const DWORD why = GetLastError();
-        fprintf(stderr, "ortaria : %s ne démarre pas (erreur Windows %lu)\n", p->args.v[0], (unsigned long)why);
+        fprintf(stderr, T(ME " : %s ne démarre pas (erreur Windows %lu)\n", ME ": %s does not start (Windows error %lu)\n"), p->args.v[0], (unsigned long)why);
         return 1;
     }
     if (job) AssignProcessToJobObject(job, child.hProcess);
@@ -628,10 +634,11 @@ static int start(const plan *p) {
     WaitForSingleObject(child.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(child.hProcess, &code);
-    if (code == 0xC0000135u) fprintf(stderr, "ortaria : il manque une bibliothèque (DLL) à côté de ds4-server.exe\n");
-    else if (code) fprintf(stderr, "ortaria : le serveur s'est arrêté, code %lu (0x%lX)\n", (unsigned long)code, (unsigned long)code);
+    if (code == 0xC0000135u) fprintf(stderr, T(ME " : il manque une bibliothèque (DLL) à côté de ds4-server.exe\n", ME ": a library (DLL) is missing beside ds4-server.exe\n"));
+    else if (code) fprintf(stderr, T(ME " : le serveur s'est arrêté, code %lu (0x%lX)\n", ME ": the server stopped, code %lu (0x%lX)\n"), (unsigned long)code, (unsigned long)code);
     return (int)code;
 }
+static int system_french(void) { return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH; }
 static int own_window(void) { DWORD who[2]; return GetConsoleProcessList(who, 2) == 1; }      /* started by a double click */
 static int key(void) { return _getch(); }
 #else
@@ -653,7 +660,7 @@ static char *nvidia_smi(const char *arguments) {
     (void)!fread(out, 1, 65535, p);
     return pclose(p) ? NULL : out;
 }
-static int find_radeon(facts *f, list *env, num *chip, char **why) { (void)f; (void)env; (void)chip; *why = text("Pas de GeForce ; pour une Radeon sous Linux : scripts/serve-*.sh"); return 0; }
+static int find_radeon(facts *f, list *env, num *chip, char **why) { (void)f; (void)env; (void)chip; *why = text(T("Pas de GeForce ; pour une Radeon sous Linux : scripts/serve-*.sh", "No GeForce; for a Radeon on Linux: scripts/serve-*.sh")); return 0; }
 static void look_at_pc(facts *f) {
     char line[4096];
     FILE *m = fopen("/proc/meminfo", "r"), *c = fopen("/proc/cpuinfo", "r");
@@ -664,6 +671,11 @@ static void look_at_pc(facts *f) {
     f->cores = (int)sysconf(_SC_NPROCESSORS_ONLN);
 }
 static int start(const plan *p) { fflush(NULL); execve(p->args.v[0], p->args.v, p->env.v); perror(p->args.v[0]); return 1; }
+static int system_french(void) {
+    static const char *const names[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
+    for (int i = 0; i < 3; ++i) { const char *v = getenv(names[i]); if (v && *v) return same(v, "fr", 2); }
+    return 0;
+}
 static int own_window(void) { return 0; }
 static int key(void) { return getchar(); }
 #endif
@@ -702,11 +714,11 @@ static int look(facts *f, list *env, char **why) {
         }
         if (kind) f->amd = !strcmp(kind, "amd");
     } else {
-        if (kind && strcmp(kind, "nvidia") && strcmp(kind, "amd")) { *why = text("CARD : nvidia ou amd"); return 0; }
+        if (kind && strcmp(kind, "nvidia") && strcmp(kind, "amd")) { *why = text("CARD: nvidia, amd"); return 0; }
         if (!kind || !strcmp(kind, "nvidia")) {
             const char *out = nvidia_smi(text("--query-gpu=memory.free,memory.total --format=csv,noheader,nounits -i %s", or_else(env, "CUDA_VISIBLE_DEVICES", "0")));
             known = out && sscanf(out, "%lld, %lld", &f->free, &f->total) == 2;
-            if (!known && kind && !net) { *why = text("nvidia-smi ne répond pas : le pilote NVIDIA est-il installé ?"); return 0; }
+            if (!known && kind && !net) { *why = text(T("nvidia-smi ne répond pas : le pilote NVIDIA est-il installé ?", "nvidia-smi does not answer: is the NVIDIA driver installed?")); return 0; }
         }
         if (!known && !(kind && !strcmp(kind, "nvidia"))) {
             known = find_radeon(f, env, &chip, why);
@@ -715,10 +727,10 @@ static int look(facts *f, list *env, char **why) {
         }
     }
     if (f->amd && !f->bus && (chip == 100302 || chip == 110002)) f->bus = 16000;      /* RX 6600 and 7600: 8 lanes of PCIe 4.0; HIP does not tell the speed of the slot */
-    if (f->windows && f->amd && chip / 100 == 1003) fprintf(stderr, "Attention : AMD ne prend pas en charge les RX 6000 avec HIP sous Windows.\n");
+    if (f->windows && f->amd && chip / 100 == 1003) fprintf(stderr, T("Attention : AMD ne prend pas en charge les RX 6000 avec HIP sous Windows.\n", "Beware: AMD does not support the RX 6000 with HIP on Windows.\n"));
     if (value(env, "RAM_FREE_MIB")) f->ram = atoll(value(env, "RAM_FREE_MIB"));
     f->reserve = f->windows ? 512 : 0;                                       /* SUPPOSED: never measured on a PC whose screen is on the card */
-    if (value(env, "DS4_WIN_VRAM_RESERVE_MIB") && (!to_number(value(env, "DS4_WIN_VRAM_RESERVE_MIB"), &f->reserve) || f->reserve < 0)) { *why = text("DS4_WIN_VRAM_RESERVE_MIB : un nombre de Mio."); return 0; }
+    if (value(env, "DS4_WIN_VRAM_RESERVE_MIB") && (!to_number(value(env, "DS4_WIN_VRAM_RESERVE_MIB"), &f->reserve) || f->reserve < 0)) { *why = text(T("DS4_WIN_VRAM_RESERVE_MIB : un nombre de Mio.", "DS4_WIN_VRAM_RESERVE_MIB: a number of MiB.")); return 0; }
     if (net) { f->free = atoll(net); f->reserve = 0; if (f->total < f->free) f->total = f->free; }
     else f->free = f->free > f->reserve ? f->free - f->reserve : 0;
     return 1;
@@ -729,12 +741,12 @@ static int menu(const list *env, const char *here) {                         /* 
     for (int i = 0; i < 3; ++i) if (home_of(i, env, here)) there[n++] = i;
     printf("OrtariaCore\n\n");
     if (!n) {
-        printf("Aucun modèle trouvé dans %s\nMettez-y les fichiers .gguf, puis relancez.\n", or_else(env, "MODELS", in(here, "models")));
+        printf(T("Aucun modèle trouvé dans %s\nMettez-y les fichiers .gguf, puis relancez.\n", "No model found in %s\nPut the .gguf files there, then start again.\n"), or_else(env, "MODELS", in(here, "models")));
         return -1;
     }
-    printf("Quel modèle ?\n");
+    printf(T("Quel modèle ?\n", "Which model?\n"));
     for (int i = 0; i < n; ++i) printf("  %d  %s\n", i + 1, titles[there[i]]);
-    printf("  0  quitter\nTapez le chiffre : ");
+    printf(T("  0  quitter\nTapez le chiffre : ", "  0  quit\nType the number: "));
     fflush(stdout);
     for (;;) {
         const int k = key();
@@ -743,10 +755,14 @@ static int menu(const list *env, const char *here) {                         /* 
     }
 }
 static void usage(void) {
-    fputs("ortaria <qwen4|nemochonk|glimmer> [modèle : fichier ou dossier] [port] [contexte] [-- autres options de ds4-server]\n"
+    if (!french) fputs("ortaria <qwen4|nemochonk|glimmer> [model: file or folder] [port] [context] [-- other options of ds4-server]\n"
+          "ortaria --print ...   only says the settings\n"
+          "ortaria               choose among the models of the models folder\n", stderr);
+    else fputs("ortaria <qwen4|nemochonk|glimmer> [modèle : fichier ou dossier] [port] [contexte] [-- autres options de ds4-server]\n"
           "ortaria --print ...   dit seulement les réglages\n"
           "ortaria               choisit parmi les modèles du dossier models\n", stderr);
 }
+static void speak(void) { const char *v = getenv("ORTARIA_LANG"); french = v && *v ? same(v, "fr", 2) : system_french(); }
 static int run(int argc, char **argv) {
     plan p;
     facts f;
@@ -759,19 +775,19 @@ static int run(int argc, char **argv) {
     if (at >= argc) { which = menu(&p.env, f.here); if (which < 0) return which == -2 ? 0 : 1; }
     else {
         for (int i = 0; i < 3; ++i) if (same(argv[at], programs[i], 99)) which = i;
-        if (which < 0) { fprintf(stderr, "ortaria : modèle « %s » inconnu\n", argv[at]); usage(); return 1; }
+        if (which < 0) { fprintf(stderr, T(ME " : modèle « %s » inconnu\n", ME ": unknown model \"%s\"\n"), argv[at]); usage(); return 1; }
         ++at;
     }
     const char *word[3] = {NULL, NULL, NULL};
     for (int i = 0; i < 3 && at < argc && strcmp(argv[at], "--"); ++i) word[i] = argv[at++];
-    if (at < argc && strcmp(argv[at], "--")) { fprintf(stderr, "ortaria : « %s » en trop ; les options de ds4-server viennent après --\n", argv[at]); return 1; }
+    if (at < argc && strcmp(argv[at], "--")) { fprintf(stderr, T(ME " : « %s » en trop ; les options de ds4-server viennent après --\n", ME ": \"%s\" is one too many; the options of ds4-server come after --\n"), argv[at]); return 1; }
     char *why = NULL;
-    if (!look(&f, &p.env, &why)) { fprintf(stderr, "ortaria : %s\n", why); return 1; }
+    if (!look(&f, &p.env, &why)) { fprintf(stderr, ME " : %s\n", why); return 1; }
     const list before = own_environment();
     const int ok = choose(&f, &p, which, word[0], word[1], word[2]);
     if (p.said) fprintf(stderr, "%s\n", p.said);
-    if (!ok) { fprintf(stderr, "ortaria : %s\n", p.refused); if (print && p.lack) printf("need %s %lld %lld\n", p.lack, p.need, p.left); return 1; }
-    if (pretended >= 0 && !print) { fprintf(stderr, "ortaria : files= ne va qu'avec --print\n"); return 1; }
+    if (!ok) { fprintf(stderr, ME " : %s\n", p.refused); if (print && p.lack) printf("need %s %lld %lld\n", p.lack, p.need, p.left); return 1; }
+    if (pretended >= 0 && !print) { fprintf(stderr, T(ME " : files= ne va qu'avec --print\n", ME ": files= goes with --print only\n")); return 1; }
     for (++at; at < argc; ++at) put(&p.args, argv[at]);
 #ifdef _WIN32
     set(&p.env, "PATH", text("%s;%s", f.here, or_else(&p.env, "PATH", "")));
@@ -786,6 +802,9 @@ static int run(int argc, char **argv) {
     return 0;
 }
 
+#ifndef MAIN
+#define MAIN run
+#endif
 #ifdef _WIN32
 int main(void) {
     int argc = 0;
@@ -794,11 +813,12 @@ int main(void) {
     for (int i = 0; i < argc; ++i) argv[i] = narrow(w[i]);
     const UINT page = GetConsoleOutputCP();
     SetConsoleOutputCP(CP_UTF8);
-    const int code = run(argc, argv);
-    if (own_window()) { fflush(stdout); fprintf(stderr, "\nAppuyez sur une touche pour fermer."); (void)key(); }
+    speak();
+    const int code = MAIN(argc, argv);
+    if (own_window()) { fflush(stdout); fprintf(stderr, T("\nAppuyez sur une touche pour fermer.", "\nPress a key to close.")); (void)key(); }
     if (page) SetConsoleOutputCP(page);
     return code;
 }
 #else
-int main(int argc, char **argv) { const int code = run(argc, argv); (void)own_window; return code; }
+int main(int argc, char **argv) { speak(); const int code = MAIN(argc, argv); (void)own_window; return code; }
 #endif

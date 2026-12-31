@@ -1,18 +1,16 @@
-OrtariaCore pour Windows 11
+OrtariaCore pour Windows 11, 64 bits (English below)
 
-  1. Mettez les fichiers d'un modèle dans le dossier models :
-       Qwen4       Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf et 00002-of-00002, dflash2.safetensors
-       NemoChonk   la version IQ2_S (cartes de 16, 24 et 32 Go) ou IQ2_XXS (cartes de 8 et 12 Go)
-       Glimmer     la version de votre carte (24, 16 ou 12 Go), dflash-...gguf et mmproj-...gguf
-  2. Double-cliquez sur ortaria.exe et choisissez.  Ou dans une console :
-       ortaria.exe qwen4            aussi : nemochonk, glimmer ; puis, si vous voulez, un fichier ou un dossier, un port, un contexte
-       ortaria.exe --print qwen4    dit les réglages sans démarrer
-  3. L'adresse à donner à votre programme : http://127.0.0.1:8080/v1 (8000 pour Glimmer).  Ctrl-C arrête proprement.
+VERSION DE TEST : le moteur démarre sous Windows, mais il n'a encore jamais tourné sur une vraie carte graphique sous Windows.
+Il faut une GeForce RTX 3000, 4000 ou 5000 et le pilote NVIDIA 580 ou plus.  Rien d'autre à installer.
 
-Le lanceur regarde la carte, sa mémoire libre et la RAM libre, et choisit les réglages.  Il n'installe rien et ne change rien au PC.
-Avant de lancer, fermez les jeux et ce qui se sert de la carte.
+Dans une console ouverte dans ce dossier (clic droit, « Ouvrir dans le Terminal ») :
+  .\ortariacore doctor        vérifie la carte, le pilote et le moteur
+  .\ortariacore get qwen4     télécharge un modèle (aussi : nemochonk, glimmer)
+  .\ortariacore run qwen4     le lance ; Ctrl+C l'arrête
+L'adresse à donner à vos programmes : http://127.0.0.1:8080/v1
+Avant de lancer, fermez les jeux et ce qui se sert de la carte.  Pour désinstaller ce dossier : effacez-le.
 
-Réglages, dans la console avant ortaria.exe (set NOM=valeur) :
+Réglages, dans la console avant de lancer (cmd : set NOM=valeur ; PowerShell : $env:NOM='valeur') :
   DS4_WIN_VRAM_RESERVE_MIB   mémoire de la carte laissée à l'écran, 512 par défaut
   DS4_WIN_PIN_MAX_MIB        RAM épinglée au plus, la moitié de la RAM par défaut
   MEMCAP                     RAM au plus pour le programme, comme 24G
@@ -20,3 +18,9 @@ Réglages, dans la console avant ortaria.exe (set NOM=valeur) :
 Les deux premières valeurs sont supposées : personne ne les a encore mesurées sur un vrai PC.
 
 Pas dans cette version : l'agent (ds4-agent), le calcul réparti entre plusieurs machines, les outils de quantification.
+
+----
+OrtariaCore for Windows 11.  TEST VERSION: the engine starts on Windows, but it has never run on a real graphics card there.
+A GeForce RTX 3000, 4000 or 5000 and the NVIDIA driver 580 or newer are needed, nothing else.  In a console opened in this folder:
+  .\ortariacore doctor, then .\ortariacore get qwen4, then .\ortariacore run qwen4.  Address: http://127.0.0.1:8080/v1
+Guide: https://github.com/OrtariaCore/OrtariaCore

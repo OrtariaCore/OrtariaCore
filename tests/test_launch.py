@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """os/launch.c against the scripts it follows (scripts/serve-*.sh): same arguments and same variables for ds4-server, case after case.
 
-  tests/test_launch.py [--cases N] [--seed N] [--jobs N]     the launcher compiled for Linux, N random cases a model besides the edges
+  tests/test_launch.py [--cases N] [--seed N] [--jobs N] [--part I/N]     the launcher compiled for Linux, N random cases a model besides the edges
   tests/test_launch.py --wine [--cases N]                    a part of them again with the launcher compiled by mingw, under wine
 
 No card, no model: a false ds4-server writes what it was given; false nvidia-smi, awk (for /proc/meminfo), nproc and systemd-run stand
@@ -116,7 +116,7 @@ class Bench:
     def sparse(path, n):
         with open(path, "wb") as f: f.truncate(n)
 
-    def base(self): return {"LC_ALL": "C.UTF-8", "PATH": self.tools + ":" + os.environ["PATH"], "HOME": self.tmp + "/home", "CGROUP_TOP": self.tmp + "/no-group", "CGROUP_AT": "/"}
+    def base(self): return {"LC_ALL": "C.UTF-8", "ORTARIA_LANG": "fr", "PATH": self.tools + ":" + os.environ["PATH"], "HOME": self.tmp + "/home", "CGROUP_TOP": self.tmp + "/no-group", "CGROUP_AT": "/"}
 
     def script(self, c, at):
         env = {**self.base(), **c["own"], "FAKE_RAM": str(c["ram"]), "FAKE_CORES": str(c["cores"]), "CPUINFO": f"{self.tmp}/{'avx2' if c['avx2'] else 'sse2'}"}
@@ -202,10 +202,12 @@ def cases(bench, n, rng):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--wine", action="store_true"); ap.add_argument("--cases", type=int, default=500); ap.add_argument("--seed", type=int, default=1); ap.add_argument("--jobs", type=int, default=5)
+    ap.add_argument("--part", default="0/1", help="I/N: one case in N, from the I-th; the checks without a script are in every part")
     a = ap.parse_args(); tmp = tempfile.mkdtemp(prefix="ortaria-launch-"); bad = []; rng = random.Random(a.seed)
     try:
         b = Bench(tmp, a.wine); every = list(cases(b, a.cases, rng))
         if a.wine: every = rng.sample(every, min(len(every), a.cases))
+        part, parts = map(int, a.part.split("/")); every = every[part::parts]
 
         def check(job):
             at, c = job; s, l = b.script(c, at), b.launcher(c, wine=a.wine)

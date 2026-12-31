@@ -1,6 +1,135 @@
 # OrtariaCore
 
-A local AI engine for three models, with an OpenAI-compatible API. It chooses its settings from your card and your RAM.
+**A local AI engine for three models, with an OpenAI-compatible API.** It chooses its settings from your card and your RAM. Free and open source.
+
+OrtariaCore is the engine only. **Ortaria**, a separate application to chat with these models, is coming.
+
+## Install in three steps
+
+You need a GeForce RTX 3000, 4000 or 5000 with 8 GB or more, and the NVIDIA driver 580 or newer. Nothing else to install, and no administrator rights.
+
+### 1. Install the engine
+
+Linux, in a terminal:
+
+```bash
+curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install.sh | sh
+```
+
+Windows, in PowerShell:
+
+```powershell
+irm https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install.ps1 | iex
+```
+
+It checks your card and your driver first, and says what is missing. **Windows is a test version: the engine starts there, but it has never run on a real graphics card under Windows.** The files are not signed.
+
+### 2. Get a model
+
+```bash
+ortariacore get qwen4
+```
+
+| | Good for | Card | RAM | Download |
+|---|---|---|---|---|
+| `qwen4` | speed, small cards | 8 GB and more | 16 GB | 28.8 GB |
+| `glimmer` | our first advice from 12 GB on, images | 12 GB and more | 16 GB | 12.4 to 19.2 GB |
+| `nemochonk` | the largest of the three | 8 GB and more | 32 GB | 30.6 or 36.5 GB |
+
+It takes the version for your card and your RAM, and checks the files. If it is cut, run the same command again: it goes on from where it was.
+
+### 3. Start it
+
+```bash
+ortariacore run qwen4
+```
+
+The model takes about a minute to load. Leave this window open: Ctrl+C stops the engine and gives all its memory back.
+
+## A first question
+
+In another terminal, once the model is loaded:
+
+```bash
+curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Hello! Who are you?"}],"max_tokens":200}'
+```
+
+In PowerShell:
+
+```powershell
+$q = '{"messages":[{"role":"user","content":"Hello! Who are you?"}],"max_tokens":200}'
+(irm http://127.0.0.1:8080/v1/chat/completions -Method Post -ContentType 'application/json' -Body $q).choices[0].message.content
+```
+
+"Connection refused" means that the model is still loading.
+
+## Connect another program
+
+Any program that speaks to an OpenAI API can use the engine. Give it:
+
+- **Address:** `http://127.0.0.1:8080/v1`
+- **Key:** none. If the program insists, type anything.
+- **Model:** the name that `curl http://127.0.0.1:8080/v1/models` shows.
+
+[Settings of some programs](docs/CLIENTS.md). The engine has no password and listens to your own computer only.
+
+## The commands
+
+| Command | What it does |
+|---|---|
+| `ortariacore get <model> [version]` | downloads a model: `qwen4`, `glimmer [24, 16 or 12]`, `nemochonk [normal or compact]` |
+| `ortariacore run <model> [port] [context]` | starts it, on port 8080 unless you give another |
+| `ortariacore run <model> --print` | only shows what it would start |
+| `ortariacore list` | the models, their sizes, and those you have |
+| `ortariacore doctor` | checks the card, the driver, the engine and the disk |
+| `ortariacore uninstall` | removes it, and asks what to do with the models |
+
+Options of the engine itself go after `--`, as in `ortariacore run qwen4 -- --cors`.
+
+## NemoChonk and the RAM
+
+NemoChonk is larger than most cards: what does not fit on the card waits in RAM. `ortariacore get nemochonk` looks at both and takes one of two versions.
+
+| Card | Free RAM | Version |
+|---|---|---|
+| 16 GB | about 23,700 MiB or more | normal |
+| 16 GB | less | compact |
+| 24 GB | about 15,600 MiB or more | normal |
+| 24 GB | less | compact |
+| 8 and 12 GB | | compact |
+
+The compact version started and answered right with 17,500 MiB and with 16,500 MiB of free RAM. That was on 16 GB of an RTX 3090, the rest of its memory being taken; not on a real 16 GB card, nor on Windows. With 17,500 MiB, the normal version did not start: 3,652 MiB were missing.
+
+If other programs take the RAM while the model loads, the engine gives up its optional copies, then stops and says how much is missing. Close some programs, then start it again. [What the messages mean](docs/SERVER.md#when-the-ram-is-short).
+
+## Update
+
+Run the line of step 1 again. The models stay.
+
+## Uninstall
+
+```bash
+ortariacore uninstall
+```
+
+It asks whether to delete the models too.
+
+## When something goes wrong
+
+Start with `ortariacore doctor`: it shows what is missing.
+
+| What you see | What to do |
+|---|---|
+| "No NVIDIA card answers" | Install the [NVIDIA driver](https://www.nvidia.com/drivers), 580 or newer, then restart. On Ubuntu: `sudo ubuntu-drivers install` |
+| "ortariacore: command not found" | Open a new terminal. On Linux, the command is `~/.local/bin/ortariacore` |
+| "MiB free on the card: … needed" | Close games, browsers and other AI programs, then try again |
+| "ram_short", or "not enough RAM" | Close some programs. For NemoChonk: `ortariacore get nemochonk compact` |
+| The download stops | Run the same command again |
+| Another program uses port 8080 | `ortariacore run qwen4 8081` |
+| Not enough room on the disk | `MODELS=/another/folder ortariacore get qwen4`, and the same `MODELS` for `run` |
+
+Still stuck? [Open an issue](https://github.com/OrtariaCore/OrtariaCore/issues) with what `ortariacore doctor` prints.
 
 ## The models
 
@@ -14,32 +143,17 @@ Each model has its own page: speed on every card we tried, memory, quality, comp
 
 The uncensored files answer requests that the original refuses, harmful ones included. Whoever runs them answers for their use.
 
-## Install
-
-The application looks at your card, advises a model, downloads it and starts it.
-
-[![Download for Windows](https://img.shields.io/badge/Download_for_Windows-002FA7?style=for-the-badge)](https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/OrtariaCore-Windows.exe) [![Terminal version for Windows](https://img.shields.io/badge/Terminal_version_for_Windows-060608?style=for-the-badge)](https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/OrtariaCore-Terminal-Windows.exe)
-
-Open the file, and OrtariaCore installs itself for your account, without administrator rights. The files are not signed yet, so Windows may show a warning. **Windows is a test version: its engine has never run on a graphics card there.**
-
-Or with one command:
-
-| | Terminal | Window |
-|---|---|---|
-| Linux | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install.sh \| sh` | `curl -fsSL https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install-app.sh \| sh` |
-| Windows, PowerShell | `irm https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install.ps1 \| iex` | `irm https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install-app.ps1 \| iex` |
-
 ## What works today
 
 | System | State |
 |---|---|
-| Linux, GeForce RTX 3000, 4000, 5000 | [engine ready to run](https://github.com/OrtariaCore/OrtariaCore/releases/tag/moteur-1.0.0), NVIDIA driver 580 or newer |
-| Windows, same cards | [test engine](https://github.com/OrtariaCore/OrtariaCore/releases/tag/moteur-windows-1.0.0-test): it starts on Windows, and has never run on a graphics card there |
+| Linux, GeForce RTX 3000, 4000, 5000 | ready, NVIDIA driver 580 or newer |
+| Windows, same cards | test version: it starts on Windows, and has never run on a graphics card there |
 | Radeon | code here, no download yet: never run on a real Radeon card |
 
-## Build and run
+## Build it yourself
 
-Linux, with the CUDA toolkit 13:
+Linux, with the CUDA toolkit 13 and the NVIDIA driver 580 or newer:
 
 ```bash
 git clone https://github.com/OrtariaCore/OrtariaCore
@@ -50,8 +164,9 @@ make cuda-rtx
 Then one of the three:
 
 ```bash
-# Qwen4
-hf download OrtariaCore/Qwen4-35B-A3B-GGUF --local-dir models/qwen4
+# Qwen4, first version; for the Ungarbled one that `ortariacore get` takes, see its page
+hf download OrtariaCore/Qwen4-35B-A3B-GGUF Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf \
+  Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf dflash2.safetensors --local-dir models/qwen4
 ./scripts/serve-qwen4-auto.sh models/qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf 8080
 
 # Muse Glimmer, 24 GB card (serve-glimmer-16gb.sh and serve-glimmer-12gb.sh for the others)
@@ -65,19 +180,7 @@ hf download OrtariaCore/NemoChonk-Nano-95B-GGUF --local-dir models/nemochonk
 
 These commands download every size; add a file name to `hf download` to take only yours. The API is at `http://127.0.0.1:8080/v1`.
 
-The engine does not need the application: these scripts are all it takes. Each one prints the settings it chose, then loads the model, a minute or so for NemoChonk. It is ready when this answers:
-
-```bash
-curl http://127.0.0.1:8080/v1/models
-curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"messages":[{"role":"user","content":"Hello"}],"max_tokens":200}'
-```
-
-- Any program that speaks to an OpenAI API can use that address; it asks for no key. [Settings of some of them](docs/CLIENTS.md).
-- Ctrl+C stops the server and gives all its memory back.
-- The top of each script lists what can be changed: port, context, images, RAM limit. `PRINT=1 ./scripts/serve-auto.sh …` shows the settings for NemoChonk without starting. NemoChonk stays under 24 GiB of RAM; `MEMCAP=off` takes that limit away.
-- `./ds4-server --help` lists the options of the program itself, for a start without the scripts.
-- Too little RAM: the engine gives up its optional copies, then stops and says how much is missing. [What the messages mean](docs/SERVER.md#when-the-ram-is-short).
+The top of each script lists what can be changed: port, context, images, RAM limit. `./ds4-server --help` lists the options of the program itself.
 
 ## More
 
@@ -91,7 +194,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/jso
 
 - One request at a time, on one card.
 - All these files are compressed: they are not the full-precision models.
-- The published engine was tried again with Qwen4 only, on an RTX 3090.
+- The engine was tried on an RTX 3090. The figures of the other cards come from rented computers and from earlier builds: see the pages of the models.
 
 ## Credits
 
@@ -101,7 +204,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/jso
 - **Mistral AI**: Mistral 5 Nano weights. Attribution notice: **2026 - Mistral**.
 - GPTQ (Frantar et al.), GPTAQ, llama.cpp k-quants & imatrix: the methods behind the quant.
 - **Muse Glimmer 1.5 30B**: **Meta** (weights, draft model, image encoder, chat template), **Unsloth** (24 GB file and draft file), **Kujirachan** (uncensored weights, made with CHiPS), **Ora Computing** (12 GB file), and **[ggml / llama.cpp](https://github.com/ggml-org/llama.cpp)** (file formats, conversion tools, and the kernels some of ours come from). Details in [`docs/MODELS.md`](docs/MODELS.md#credits-and-licenses).
-- **Qwen4**: Qwen (original model), **ISTA-DASLab** (GSQ-RCO files, for NemoChonk too), **Unsloth** (second file) and **RadixArk** (DFlash2 draft model).
+- **Qwen4**: Qwen (original model), **ISTA-DASLab** (GSQ-RCO files, for NemoChonk too), **Unsloth** (second file), **RadixArk** (DFlash2 draft model), **Cold-Serve Labs** (Ungarbled v2).
 
 ## License
 
