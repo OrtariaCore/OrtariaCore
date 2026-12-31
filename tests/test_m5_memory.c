@@ -72,6 +72,29 @@ int main(void) {
         assert(a.total == n.forced + M5_RAM_WORK + a.shadow + a.n_marks * n.mark - a.grow + (a.embd_file ? 0 : n.embd) + a.requests || n.grow > n.forced);
         assert(b.missing <= a.missing && b.shadow >= a.shadow && (a.missing ? a.total - a.missing == n.room : a.total <= n.room));
     }
+    /* While it loads (m5_ram_again).  5070 Ti: 22 GiB decided for 24 GiB free, others take `gone` when `taken` is in memory */
+    {
+        const m5_ram_need was = { .forced = MIB(15216), .shadow = MIB(5800), .mark = MIB(27), .n_marks = 8, .embd = MIB(EMBD), .requests = MIB(512) };
+        const uint64_t all = 15216 + 384 + 5800 + 216 + EMBD + 512, least = 15216 + 384 + 64;
+        for (uint64_t taken = 0; taken <= 21000; taken += 3000) for (uint64_t gone = 0; gone < 9000; gone += 100) {
+            m5_ram_need n = was;
+            if (taken + gone >= 24000) continue;                    /* the kernel has killed */
+            const uint64_t avail = 24000 - taken - gone;
+            const ds4_ram_now now = ds4_ram_from(MIB(avail), UINT64_MAX);
+            const bool ok = m5_ram_again(&n, MIB(taken), &now, &c);
+            const uint64_t total = (n.forced + M5_RAM_WORK + n.shadow + n.mark * n.n_marks + n.embd + n.requests) / M5_RAM_MIB;
+            if (24000 - gone >= all + 256) { assert(ok && !memcmp(&n.shadow, &was.shadow, sizeof(n.shadow)) && n.n_marks == 8 && n.embd == was.embd && n.requests == was.requests); continue; }
+            assert(ok == (24000 - gone >= least + 256));
+            if (!ok) { assert(c.missing && c.total == MIB(least) && c.missing == MIB(least + 512 - (24000 - gone))); continue; }
+            assert(24000 - gone < least + 512 ? total == least : total + 512 <= 24000 - gone);      /* the whole margin again, when it can be */
+            assert(n.embd == 0 ? !n.shadow && !n.n_marks : n.requests == was.requests);
+            m5_ram_need again = n;                                  /* and nothing more at the next count */
+            const ds4_ram_now next = ds4_ram_from(MIB(avail + (taken > total ? taken - total : 0)), UINT64_MAX);
+            assert(m5_ram_again(&again, MIB(taken < total ? taken : total), &next, &c) && again.shadow == n.shadow && again.n_marks == n.n_marks && again.requests == n.requests);
+        }
+        const ds4_ram_now none = ds4_ram_from(UINT64_MAX, UINT64_MAX), group = ds4_ram_from(MIB(9000), MIB(4000)), machine = ds4_ram_from(MIB(4000), MIB(3900));
+        assert(!none.known && ds4_ram_fits(&none, UINT64_MAX) && group.group && group.room == (int64_t)MIB(3744) && !machine.group && machine.room == (int64_t)MIB(3488));
+    }
     /* control groups: the lowest limit on the way up; the pages of files are taken back */
     char top[] = "/tmp/ds4-group-XXXXXX", mid[256], low[300];
     assert(mkdtemp(top));

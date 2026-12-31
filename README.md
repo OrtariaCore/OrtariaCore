@@ -65,6 +65,20 @@ hf download OrtariaCore/NemoChonk-Nano-95B-GGUF --local-dir models/nemochonk
 
 These commands download every size; add a file name to `hf download` to take only yours. The API is at `http://127.0.0.1:8080/v1`.
 
+The engine does not need the application: these scripts are all it takes. Each one prints the settings it chose, then loads the model, a minute or so for NemoChonk. It is ready when this answers:
+
+```bash
+curl http://127.0.0.1:8080/v1/models
+curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Hello"}],"max_tokens":200}'
+```
+
+- Any program that speaks to an OpenAI API can use that address; it asks for no key. [Settings of some of them](docs/CLIENTS.md).
+- Ctrl+C stops the server and gives all its memory back.
+- The top of each script lists what can be changed: port, context, images, RAM limit. `PRINT=1 ./scripts/serve-auto.sh …` shows the settings for NemoChonk without starting. NemoChonk stays under 24 GiB of RAM; `MEMCAP=off` takes that limit away.
+- `./ds4-server --help` lists the options of the program itself, for a start without the scripts.
+- Too little RAM: the engine gives up its optional copies, then stops and says how much is missing. [What the messages mean](docs/SERVER.md#when-the-ram-is-short).
+
 ## More
 
 - Model pages, with all the figures: [Glimmer](https://github.com/OrtariaCore/Glimmer) · [Qwen4](https://github.com/OrtariaCore/Qwen4) · [NemoChonk](https://github.com/OrtariaCore/NemoChonk)

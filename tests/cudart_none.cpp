@@ -47,7 +47,7 @@ err cudaHostUnregister(void *) { return OK; }
 err cudaMemcpy(void *to, const void *from, size_t n, int) { memcpy(to, from, n); return OK; }
 err cudaMemcpyAsync(void *to, const void *from, size_t n, int, void *) { crosses(to, n); crosses(from, n); return copy(to, from, n); }
 err cudaMemset(void *p, int v, size_t n) { memset(p, v, n); return OK; }
-err cudaMemsetAsync(void *p, int v, size_t n, void *) { memset(p, v, n); return OK; }
+err cudaMemsetAsync(void *p, int v, size_t n, void *) { if (!v && n >= (64u << 20) && !madvise(p, n, MADV_DONTNEED)) return OK; memset(p, v, n); return OK; }      // zeros without taking the memory
 err cudaEventCreateWithFlags(void **e, unsigned) { static char any; *e = &any; return OK; }
 err cudaEventRecord(void *, void *) { return OK; }
 err cudaEventQuery(void *) { return waited(); }
@@ -59,6 +59,16 @@ err cudaDeviceSynchronize() { return waited(); }
 err cudaGetLastError() { return OK; }
 const char *cudaGetErrorString(err) { return "made up by the test"; }
 err cudaGetDevice(int *d) { *d = 0; return OK; }
+err cudaGetDeviceCount(int *n) { *n = 1; return OK; }
+err cudaGetDeviceProperties(void *p, int) { memset(p, 0, 256); strcpy((char *)p, "no card"); return OK; }      // the name comes first
+err cudaFuncGetAttributes(void *, const void *) { return OK; }
+err cudaStreamDestroy(void *) { return OK; }
+err cudaStreamBeginCapture(void *, int) { return UNKNOWN; }
+err cudaStreamEndCapture(void *, void **) { return UNKNOWN; }
+err cudaGraphInstantiate(...) { return UNKNOWN; }
+err cudaGraphLaunch(void *, void *) { return UNKNOWN; }
+err cudaGraphDestroy(void *) { return OK; }
+err cudaGraphExecDestroy(void *) { return OK; }
 err cudaSetDevice(int) { return OK; }
 err cudaDeviceGetAttribute(int *v, int, int) { *v = 82; return OK; }
 err cudaFuncSetAttribute(const void *, int, int) { return OK; }

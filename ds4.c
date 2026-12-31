@@ -3265,6 +3265,16 @@ static void model_unmap_qwen_ngrams(ds4_model *m, const char *path) {
 static bool model_preload_ngrams(ds4_model *m) {
     if (!m->ngram_tensor || m->ngram_fd < 0) return false;
     const size_t size = m->ngram_tensor->bytes;
+#ifdef DS4_RAM_WATCH_H
+    /* a comfort: without the RAM for it the rows come from the disk */
+    const size_t beside = 384u << 20;
+    double last = ds4_ram_ms();
+    ds4_ram_now now = ds4_ram_look();
+    if (!ds4_ram_fits(&now, size + beside)) {
+        fprintf(stderr, "ds4: RAM is short (%s): %.0f MiB for the Qwen n-grams, %.0f can be; they are read from the disk\n", ds4_ram_limit(now.group), (double)(size + beside) / 1048576.0, (double)ds4_ram_plus(0, now.room) / 1048576.0);
+        return true;
+    }
+#endif
     m->ngram_memory = malloc(size);
     if (!m->ngram_memory) return false;
     for (size_t pos = 0; pos < size;) {
@@ -3275,6 +3285,16 @@ static bool model_preload_ngrams(ds4_model *m) {
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         pos += (size_t)n;
+#ifdef DS4_RAM_WATCH_H
+        if (ds4_ram_ms() - last < DS4_RAM_EVERY_MS) continue;
+        last = ds4_ram_ms();
+        now = ds4_ram_look();
+        if (ds4_ram_fits(&now, size - pos + beside)) continue;
+        fprintf(stderr, "ds4: RAM is short while loading (%s): the Qwen n-grams are given up after %.0f MiB of %.0f, they are read from the disk\n", ds4_ram_limit(now.group), (double)pos / 1048576.0, (double)size / 1048576.0);
+        free(m->ngram_memory);
+        m->ngram_memory = NULL;
+        return true;
+#endif
     }
     return true;
 }
@@ -66550,6 +66570,7 @@ typedef struct {
     uint32_t        ram_n_chunks;
     uint8_t       **ram_up_chunk;
     uint8_t       **ram_dn_chunk;
+    uint32_t       *ram_slot_bytes; /* of each slot, while the model loads */
     uint8_t       **ram_up_ptr;     /* [ram_n_slots] address of each RAM slot */
     uint8_t       **ram_dn_ptr;
     int32_t        *ram_layer_slot; /* [layers * NE] -> RAM slot or -1 */
@@ -66561,6 +66582,8 @@ typedef struct {
     uint8_t        *host_embd;      /* optional host-resident token_embd (frees ~856 MiB VRAM) */
     bool            host_embd_file; /* no RAM for it: host_embd is the mapped file */
     m5_ram_choice   ram_choice;     /* what the RAM left room for */
+    m5_ram_need     ram_need;       /* the count behind it, less what was given up while the model loads */
+    uint64_t        ram_own0;       /* what this process held then */
     ds4_gpu_tensor *places;         /* [layers][NE][2]: where the experts are, for the layers that never miss one: nothing to ask the host */
     bool            places_all, places_draft;
     float          *host_embd_stage;/* pinned [16 * WR * E] staging for fast T<=16 embed upload */
@@ -77131,6 +77154,7 @@ static void m5_graph_free(ds4_m5_gpu_graph *g) {
     if (g->ram_tier) ds4_gpu_host_free(g->ssd_slots_host); else free(g->ssd_slots_host);
     if (g->ram_up_chunk) for (uint32_t c = 0; c < g->ram_n_chunks; c++) ds4_gpu_host_free(g->ram_up_chunk[c]);
     if (g->ram_dn_chunk) for (uint32_t c = 0; c < g->ram_n_chunks; c++) ds4_gpu_host_free(g->ram_dn_chunk[c]);
+    free(g->ram_slot_bytes);
     free(g->ram_up_chunk);
     free(g->ram_dn_chunk);
     free(g->ram_up_ptr);
@@ -78713,8 +78737,140 @@ typedef struct {
     uint32_t cls;
 } m5_ram_job;
 
+static size_t g_request_memory;
+/* The load of the packed experts, watched (ds4_ram_watch.h): the RAM is counted again before each block taken, then every DS4_RAM_EVERY_MS
+ * by a thread of its own while the others read.  When it falls short the second copies go, from the last one, even those already read
+ * (the card has these experts); then the milestones, the embeddings in RAM, the room for the requests.  With nothing left to give up, all
+ * the pinned memory goes back at once and the load fails with the figures. */
 typedef struct {
     ds4_m5_gpu_graph *g;
+    m5_ram_job *jobs;          /* NULL until they are made */
+    uint32_t n_jobs;
+    uint32_t base, keep;       /* slots of RAM: from base on second copies, below keep those that stay whatever happens */
+    uint32_t *chunk_first;     /* first slot of each block */
+    uint64_t *chunk_bytes;
+    uint64_t pinned;
+    double   last;             /* when it was counted */
+    bool     on;               /* not packed: nothing is counted */
+    bool     done, hold, stop;
+    uint32_t busy;             /* threads in a job */
+    pthread_mutex_t mu;
+    pthread_cond_t  go, idle, wake;
+} m5_ram_load;
+
+/* Second copies down to `bytes`, whole blocks; those not taken yet go first, being the last.  Nobody is in a job. */
+static void m5_load_cut(m5_ram_load *l, uint64_t bytes, bool all) {
+    ds4_m5_gpu_graph *const g = l->g;
+    uint32_t n = g->ram_n_slots;
+    uint64_t have = 0;
+    const uint32_t first_free = g->ram_n_chunks ? l->chunk_first[g->ram_n_chunks] : 0u;
+    for (uint32_t r = l->keep; r < n; r++) have += g->ram_slot_bytes[r];
+    while (n > first_free && n > l->keep && have > bytes) have -= g->ram_slot_bytes[--n];
+    while (g->ram_n_chunks && (all || (n > l->keep && have > bytes))) {
+        const uint32_t c = --g->ram_n_chunks;
+        ds4_gpu_host_free(g->ram_up_chunk[c]); g->ram_up_chunk[c] = NULL;
+        ds4_gpu_host_free(g->ram_dn_chunk[c]); g->ram_dn_chunk[c] = NULL;
+        l->pinned -= l->chunk_bytes[c];
+        have = ds4_ram_less(have, l->chunk_bytes[c]);
+        n = l->chunk_first[c];
+    }
+    g->ram_need.shadow = have;
+    if (n == g->ram_n_slots) return;
+    g->ram_n_slots = n;
+    if (all) return;
+    g->ram_shadow_n = n - l->base;
+    for (uint32_t i = 0; i < l->n_jobs; i++) {
+        m5_ram_job *const j = &l->jobs[i];
+        if (j->rslot < (int32_t)n) continue;
+        g->ram_layer_slot[(size_t)((uint32_t)j->key >> 16) * DS4_N_EXPERT + ((uint32_t)j->key & 0xffffu)] = -1;
+        j->rslot = -1;
+    }
+}
+/* Counts again, and does what is needed.  One thread at a time.  False: said, stop. */
+static bool m5_load_look(m5_ram_load *l, const char *stage) {
+    ds4_m5_gpu_graph *const g = l->g;
+    if (!l->on) return true;
+    if (l->stop) return false;
+    const ds4_ram_now now = ds4_ram_look();
+    const uint64_t grown = ds4_ram_less(ds4_linux_own_memory(), g->ram_own0), taken = grown > l->pinned ? grown : l->pinned;
+    const m5_ram_need was = g->ram_need;
+    m5_ram_choice c;
+    l->last = ds4_ram_ms();
+    const bool ok = m5_ram_again(&g->ram_need, taken, &now, &c);
+    const m5_ram_need *const n = &g->ram_need;
+    if (ok && n->shadow == was.shadow && n->n_marks == was.n_marks && n->embd == was.embd && n->requests == was.requests) return true;
+    if (!ok || n->shadow != was.shadow) {
+        pthread_mutex_lock(&l->mu);
+        l->hold = true;
+        if (!ok) l->stop = true;
+        while (l->busy) pthread_cond_wait(&l->idle, &l->mu);
+        m5_load_cut(l, ok ? n->shadow : 0u, !ok);
+        l->hold = false;
+        pthread_cond_broadcast(&l->go);
+        pthread_mutex_unlock(&l->mu);
+    }
+    const double mib = 1048576.0;
+    if (!ok) {
+        const uint64_t have = ds4_ram_plus(taken, now.room);
+        ds4_ram_report("ram_short", "NemoChonk", stage, c.total, have, now.group);
+        fprintf(stderr, "ds4: NemoChonk stops while it loads: other programs took the RAM meanwhile.  Needed: %.0f MiB, with nothing optional left; %.0f MiB can be taken (%s).  %.0f MiB missing.  All of it is given back.\n",
+                (double)c.total / mib, (double)have / mib, ds4_ram_limit(now.group), (double)c.missing / mib);
+        fprintf(stderr, "ds4: What helps: %s, then starting again.\n", now.group ? "a higher limit" : "closing other programs");
+        return false;
+    }
+    g->ram_choice.shadow = n->shadow;
+    g->ram_choice.n_marks = n->n_marks;
+    if (was.embd && !n->embd) g->ram_choice.embd_file = true;
+    g->ram_choice.requests = n->requests;
+    g_request_memory = (size_t)n->requests;
+    fprintf(stderr, "ds4: RAM is short while loading (%s): second copies %.0f of %.0f MiB, milestones %u of %u, embeddings %s, large requests up to %.0f MiB\n",
+            ds4_ram_limit(now.group), (double)n->shadow / mib, (double)was.shadow / mib, n->n_marks, was.n_marks, g->ram_choice.embd_file ? "read from the file" : "in RAM", (double)n->requests / mib);
+    return true;
+}
+static bool m5_load_tick(m5_ram_load *l, const char *stage) {
+    return !l->on || ds4_ram_ms() - l->last < DS4_RAM_EVERY_MS || m5_load_look(l, stage);
+}
+static void *m5_load_watch(void *arg) {
+    m5_ram_load *const l = (m5_ram_load *)arg;
+    pthread_mutex_lock(&l->mu);
+    while (!l->done && !l->stop) {
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        t.tv_nsec += DS4_RAM_EVERY_MS * 1000000L;
+        if (t.tv_nsec >= 1000000000L) { t.tv_nsec -= 1000000000L; t.tv_sec++; }
+        (void)pthread_cond_timedwait(&l->wake, &l->mu, &t);
+        if (l->done) break;
+        pthread_mutex_unlock(&l->mu);
+        (void)m5_load_look(l, "loading");
+        pthread_mutex_lock(&l->mu);
+    }
+    pthread_mutex_unlock(&l->mu);
+    return NULL;
+}
+/* Around a job: false when the load stops. */
+static bool m5_load_enter(m5_ram_load *l) {
+    pthread_mutex_lock(&l->mu);
+    while (l->hold) pthread_cond_wait(&l->go, &l->mu);
+    const bool ok = !l->stop;
+    if (ok) l->busy++;
+    pthread_mutex_unlock(&l->mu);
+    return ok;
+}
+static void m5_load_leave(m5_ram_load *l) {
+    pthread_mutex_lock(&l->mu);
+    if (!--l->busy && l->hold) pthread_cond_signal(&l->idle);
+    pthread_mutex_unlock(&l->mu);
+}
+static void m5_load_end(m5_ram_load *l) {
+    pthread_mutex_destroy(&l->mu);
+    pthread_cond_destroy(&l->go); pthread_cond_destroy(&l->idle); pthread_cond_destroy(&l->wake);
+    free(l->chunk_first); free(l->chunk_bytes);
+    free(l->g->ram_slot_bytes); l->g->ram_slot_bytes = NULL;
+}
+
+typedef struct {
+    ds4_m5_gpu_graph *g;
+    m5_ram_load *load;
     const m5_ram_job *jobs;
     uint32_t n_jobs;
     uint32_t worker, n_workers;
@@ -78723,8 +78879,9 @@ typedef struct {
     double print_ms;
 } m5_ram_init_ctx;
 
-/* Reads a block and adds it to the fingerprint part by part, while it is still in the cache of the processor. */
-static bool m5_pread_print(int fd, uint8_t *to, uint64_t bytes, uint64_t off, uint64_t tag, uint64_t out[2], double *ms) {
+/* Reads a block and adds it to the fingerprint part by part, while it is still in the cache of the processor.
+ * watch: a long block, read by one thread; the RAM is counted meanwhile. */
+static bool m5_pread_print(int fd, uint8_t *to, uint64_t bytes, uint64_t off, uint64_t tag, uint64_t out[2], double *ms, m5_ram_load *watch) {
     uint64_t v[8];
     m5_print_start(v, tag);
 #ifdef POSIX_FADV_WILLNEED
@@ -78732,6 +78889,7 @@ static bool m5_pread_print(int fd, uint8_t *to, uint64_t bytes, uint64_t off, ui
 #endif
     for (uint64_t at = 0; at < bytes;) {
         const uint64_t n = bytes - at < 262144u ? bytes - at : 262144u;
+        if (watch && (!m5_load_tick(watch, "embeddings") || watch->g->ram_choice.embd_file)) return false;
         if (!m5_ssd_pread_exact(fd, to + at, n, off + at)) return false;
         const double t = m5_now_ms();
         m5_print_add(v, to + at, n);
@@ -78752,6 +78910,28 @@ static void *m5_dense_print_worker(void *arg) {
     return NULL;
 }
 
+static bool m5_ram_init_job(m5_ram_init_ctx *c, const m5_ram_job *j, uint8_t *stage) {
+    ds4_m5_gpu_graph *const g = c->g;
+    const m5_slot_class *cls = &g->cls[j->cls];
+    const uint64_t ub = cls->up_bytes, db = cls->dn_bytes;
+    uint8_t *du, *dd;
+    if (j->rslot >= 0) {
+        du = g->ram_up_ptr[j->rslot];
+        dd = g->ram_dn_ptr[j->rslot];
+    } else {
+        du = stage; dd = stage + ub;
+    }
+    const uint64_t tag = (uint64_t)(uint32_t)j->key << 1;
+    if (!m5_pread_print(j->fd, du, ub, j->up_off, tag, c->print, &c->print_ms, NULL) ||
+        !m5_pread_print(j->fd, dd, db, j->dn_off, tag | 1u, c->print, &c->print_ms, NULL)) return false;
+#ifdef POSIX_FADV_DONTNEED
+    (void)posix_fadvise(j->fd, (off_t)j->up_off, (off_t)ub, POSIX_FADV_DONTNEED);
+    (void)posix_fadvise(j->fd, (off_t)j->dn_off, (off_t)db, POSIX_FADV_DONTNEED);
+#endif
+    if (j->vslot < 0) return true;
+    const uint64_t v = (uint64_t)((uint32_t)j->vslot - cls->first);
+    return ds4_gpu_m5_expert_upload(cls->up, v * ub, du, ub) && ds4_gpu_m5_expert_upload(cls->dn, v * db, dd, db);
+}
 static void *m5_ram_init_worker(void *arg) {
     m5_ram_init_ctx *c = (m5_ram_init_ctx *)arg;
     ds4_m5_gpu_graph *g = c->g;
@@ -78760,32 +78940,9 @@ static void *m5_ram_init_worker(void *arg) {
     const uint32_t j0 = (uint32_t)((uint64_t)c->n_jobs * c->worker / c->n_workers);
     const uint32_t j1 = (uint32_t)((uint64_t)c->n_jobs * (c->worker + 1u) / c->n_workers);
     for (uint32_t i = j0; i < j1 && !c->failed; i++) {
-        const m5_ram_job *j = &c->jobs[i];
-        const m5_slot_class *cls = &g->cls[j->cls];
-        const uint64_t ub = cls->up_bytes, db = cls->dn_bytes;
-        uint8_t *du, *dd;
-        if (j->rslot >= 0) {
-            du = g->ram_up_ptr[j->rslot];
-            dd = g->ram_dn_ptr[j->rslot];
-        } else {
-            du = stage; dd = stage + ub;
-        }
-        const uint64_t tag = (uint64_t)(uint32_t)j->key << 1;
-        if (!m5_pread_print(j->fd, du, ub, j->up_off, tag, c->print, &c->print_ms) ||
-            !m5_pread_print(j->fd, dd, db, j->dn_off, tag | 1u, c->print, &c->print_ms)) {
-            c->failed = 1; break;
-        }
-#ifdef POSIX_FADV_DONTNEED
-        (void)posix_fadvise(j->fd, (off_t)j->up_off, (off_t)ub, POSIX_FADV_DONTNEED);
-        (void)posix_fadvise(j->fd, (off_t)j->dn_off, (off_t)db, POSIX_FADV_DONTNEED);
-#endif
-        if (j->vslot >= 0) {
-            const uint64_t v = (uint64_t)((uint32_t)j->vslot - cls->first);
-            if (!ds4_gpu_m5_expert_upload(cls->up, v * ub, du, ub) ||
-                !ds4_gpu_m5_expert_upload(cls->dn, v * db, dd, db)) {
-                c->failed = 1; break;
-            }
-        }
+        if (!m5_load_enter(c->load)) { c->failed = 1; break; }
+        if (!m5_ram_init_job(c, &c->jobs[i], stage)) c->failed = 1;
+        m5_load_leave(c->load);
     }
     ds4_gpu_host_free(stage);
     return NULL;
@@ -79048,16 +79205,9 @@ size_t ds4_request_memory(void) { return g_request_memory; }
 
 /* RAM this process can still take: the machine's, or the limit of its control group when that is lower.  UINT64_MAX: not known. */
 static uint64_t m5_ram_room(bool *group) {
-    uint64_t all = UINT64_MAX;
-    *group = false;
-#if defined(__linux__) || defined(_WIN32)
-    if (ds4_linux_nonmovable_memory(&all)) all = all > M5_RAM_LEFT ? all - M5_RAM_LEFT : 0u;
-    else all = UINT64_MAX;
-    uint64_t in = ds4_linux_cgroup_room();
-    if (in != UINT64_MAX) in = in > M5_RAM_LEFT_GROUP ? in - M5_RAM_LEFT_GROUP : 0u;
-    if (in < all) { all = in; *group = true; }
-#endif
-    return all;
+    const ds4_ram_now now = ds4_ram_look();
+    *group = now.group;
+    return !now.known ? UINT64_MAX : ds4_ram_plus(0u, now.room);
 }
 static uint32_t m5_marks_max(void);
 static uint64_t m5_mark_bytes(void);
@@ -79077,8 +79227,9 @@ static bool m5_ram_decide(ds4_m5_gpu_graph *g, const ds4_weights *w, uint64_t fo
     const double mib = 1048576.0;
     g->ram_choice = c;
     if (c.missing) {
+        ds4_ram_report("ram_short", "NemoChonk", "start", c.total, room, group);
         fprintf(stderr, "ds4: NemoChonk does not start: not enough RAM.  Needed: %.0f MiB, with nothing optional left; %.0f MiB can be taken (%s).  %.0f MiB missing.\n",
-                (double)c.total / mib, (double)room / mib, group ? "limit of the control group: MEMCAP, or that of the container" : "free in the machine", (double)c.missing / mib);
+                (double)c.total / mib, (double)room / mib, ds4_ram_limit(group), (double)c.missing / mib);
         fprintf(stderr, "ds4: What helps: %s; the smaller weights (IQ2_XXS) if these are IQ2_S; more free memory on the card, which then keeps more experts",
                 group ? "a higher limit" : "closing other programs");
         /* 6.5 MiB of the card for 1024 tokens */
@@ -79088,6 +79239,8 @@ static bool m5_ram_decide(ds4_m5_gpu_graph *g, const ds4_weights *w, uint64_t fo
         return false;
     }
     if (last) {
+        g->ram_need = (m5_ram_need){ .forced = forced, .shadow = c.shadow, .mark = need.mark, .n_marks = c.n_marks, .embd = c.embd_file ? 0u : need.embd, .requests = c.requests };
+        g->ram_own0 = ds4_linux_own_memory();
         g_request_memory = (size_t)c.requests;
         if (room != UINT64_MAX) fprintf(stderr, "ds4: Mistral 5 RAM: %.0f MiB to take, %.0f MiB can be (%s)\n", (double)c.total / mib, (double)room / mib, group ? "control group" : "machine");
         if (c.shadow != shadow || c.n_marks != need.n_marks || c.embd_file || c.requests != need.requests)
@@ -79300,35 +79453,62 @@ static bool m5_ram_tier_init(ds4_m5_gpu_graph *g, const ds4_model *m, const ds4_
     g->ram_n_slots = (n_keys - g->ssd_cache_slots) + shadow_n;
     g->ram_chunk_slots = 128;
     g->ram_n_chunks = 0;
-    g->ram_up_chunk = xcalloc(g->ram_n_slots / g->ram_chunk_slots + 1u + M5_MAX_SLOT_CLASSES, sizeof(uint8_t *));
-    g->ram_dn_chunk = xcalloc(g->ram_n_slots / g->ram_chunk_slots + 1u + M5_MAX_SLOT_CLASSES, sizeof(uint8_t *));
+    const uint32_t base_r = n_keys - g->ssd_cache_slots, most_chunks = g->ram_n_slots / g->ram_chunk_slots + 2u * M5_MAX_SLOT_CLASSES + 3u;
+    g->ram_up_chunk = xcalloc(most_chunks, sizeof(uint8_t *));
+    g->ram_dn_chunk = xcalloc(most_chunks, sizeof(uint8_t *));
     g->ram_up_ptr = xcalloc(g->ram_n_slots + 1u, sizeof(uint8_t *));
     g->ram_dn_ptr = xcalloc(g->ram_n_slots + 1u, sizeof(uint8_t *));
-    uint64_t ram_bytes = 0;
-    for (uint32_t r = 0; r < g->ram_n_slots;) {
-        /* keys of the same size follow each other, and so do the shadow slots after them */
+    /* keys of the same size follow each other, and so do the shadow slots after them */
 #define M5_KEY_CLS(R) (g->ssd_cache_slots + (R) < n_keys ? g->layer_cls[(uint32_t)keys[g->ssd_cache_slots + (R)] >> 16] : \
                        shadow_of ? g->slot_cls[shadow_of[g->ssd_cache_slots + (R) - n_keys]] : 0u)
+    m5_ram_load load = { .g = g, .on = g->packed, .base = base_r, .keep = base_r };
+    pthread_mutex_init(&load.mu, NULL);
+    pthread_cond_init(&load.go, NULL); pthread_cond_init(&load.idle, NULL); pthread_cond_init(&load.wake, NULL);
+    load.chunk_first = xcalloc(most_chunks, sizeof(uint32_t));
+    load.chunk_bytes = xcalloc(most_chunks, sizeof(uint64_t));
+    g->ram_slot_bytes = xcalloc(g->ram_n_slots + 1u, sizeof(uint32_t));
+    if (g->packed) for (uint32_t i = 0; i < g->lend_n; i++) load.keep += g->lend_kind[i] != 0;       /* a lent place needs its copy */
+    if (g->packed) g->ram_need.shadow = 0;
+    for (uint32_t r = 0; r < g->ram_n_slots; r++) {
+        const m5_slot_class *const cls = &g->cls[M5_KEY_CLS(r)];
+        g->ram_slot_bytes[r] = (uint32_t)(cls->up_bytes + cls->dn_bytes);
+        if (r >= load.keep) g->ram_need.shadow += g->ram_slot_bytes[r];
+    }
+    for (uint32_t r = 0; r < g->ram_n_slots;) {
+        if (!m5_load_look(&load, "loading")) { free(keys); free(shadow_of); m5_load_end(&load); return false; }
+        if (r >= g->ram_n_slots) break;                         /* given up just now */
         const uint32_t kc = M5_KEY_CLS(r), c = g->ram_n_chunks;
         const m5_slot_class *cls = &g->cls[kc];
         uint32_t ns = 1;
-        while (ns < g->ram_chunk_slots && r + ns < g->ram_n_slots && M5_KEY_CLS(r + ns) == kc) ns++;
-#undef M5_KEY_CLS
+        while (ns < g->ram_chunk_slots && r + ns < g->ram_n_slots && r + ns != load.keep && M5_KEY_CLS(r + ns) == kc) ns++;
+        const uint64_t bytes = (uint64_t)ns * (cls->up_bytes + cls->dn_bytes);
         g->ram_up_chunk[c] = ds4_gpu_host_alloc((uint64_t)ns * cls->up_bytes);
-        g->ram_dn_chunk[c] = ds4_gpu_host_alloc((uint64_t)ns * cls->dn_bytes);
-        g->ram_n_chunks++;
-        ram_bytes += (uint64_t)ns * (cls->up_bytes + cls->dn_bytes);
+        g->ram_dn_chunk[c] = g->ram_up_chunk[c] ? ds4_gpu_host_alloc((uint64_t)ns * cls->dn_bytes) : NULL;
         if (!g->ram_up_chunk[c] || !g->ram_dn_chunk[c]) {
-            fprintf(stderr, "ds4: Mistral 5 RAM tier: pinned alloc failed at slot %u/%u (%.2f GiB so far)\n",
-                    r, g->ram_n_slots, (double)ram_bytes / 1073741824.0);
-            free(keys);
+            ds4_gpu_host_free(g->ram_up_chunk[c]);
+            g->ram_up_chunk[c] = NULL;
+            const bool optional = g->packed && r >= load.keep;
+            if (g->packed && !optional) {
+                const ds4_ram_now now = ds4_ram_look();
+                ds4_ram_report("ram_pin_failed", "NemoChonk", "loading", g->ram_need.forced + M5_RAM_WORK, now.known ? ds4_ram_plus(load.pinned, now.room) : load.pinned, now.group);
+            }
+            fprintf(stderr, "ds4: Mistral 5 RAM tier: pinned alloc failed at slot %u/%u (%.2f GiB so far)%s\n",
+                    r, g->ram_n_slots, (double)load.pinned / 1073741824.0, optional ? ": second copies, it goes on without the others" : "");
+            if (optional) { m5_load_cut(&load, g->ram_need.shadow = 0, false); break; }
+            free(keys); free(shadow_of); m5_load_end(&load);
             return false;
         }
         for (uint32_t i = 0; i < ns; i++, r++) {
             g->ram_up_ptr[r] = g->ram_up_chunk[c] + (uint64_t)i * cls->up_bytes;
             g->ram_dn_ptr[r] = g->ram_dn_chunk[c] + (uint64_t)i * cls->dn_bytes;
         }
+        load.chunk_bytes[c] = bytes;
+        load.pinned += bytes;
+        g->ram_n_chunks++;
+        load.chunk_first[g->ram_n_chunks] = r;
     }
+#undef M5_KEY_CLS
+    shadow_n = g->ram_n_slots - base_r;
     g->ram_layer_slot = xmalloc((size_t)n_layers * NE * sizeof(int32_t));
     for (size_t i = 0; i < (size_t)n_layers * NE; i++) g->ram_layer_slot[i] = -1;
     g->ram_miss_cnt = xcalloc((size_t)n_layers * NE, 1);
@@ -79355,7 +79535,6 @@ static bool m5_ram_tier_init(ds4_m5_gpu_graph *g, const ds4_model *m, const ds4_
         }
     }
     if (shadow_n > 0u) {
-        const uint32_t base_r = n_keys - g->ssd_cache_slots;
         uint32_t sh = 0u;
         for (int32_t k = (int32_t)lru_init_slots - 1; k >= 0 && sh < shadow_n; k--) {
             const int32_t i = shadow_of ? shadow_of[sh] : k;
@@ -79381,13 +79560,23 @@ static bool m5_ram_tier_init(ds4_m5_gpu_graph *g, const ds4_model *m, const ds4_
     pthread_t dense_th;
     m5_dense_print_ctx dense = { .m = m, .w = w };
     const bool dense_started = pthread_create(&dense_th, NULL, m5_dense_print_worker, &dense) == 0;
+    load.jobs = jobs;
+    load.n_jobs = n_keys;
+    pthread_t watch_th;
+    const bool watched = load.on && pthread_create(&watch_th, NULL, m5_load_watch, &load) == 0;
     for (uint32_t i = 0; i < nw; i++) {
-        ctx[i] = (m5_ram_init_ctx){ .g = g, .jobs = jobs, .n_jobs = n_keys, .worker = i, .n_workers = nw, .failed = 0 };
+        ctx[i] = (m5_ram_init_ctx){ .g = g, .load = &load, .jobs = jobs, .n_jobs = n_keys, .worker = i, .n_workers = nw, .failed = 0 };
         if (i) pthread_create(&th[i], NULL, m5_ram_init_worker, &ctx[i]);
     }
     m5_ram_init_worker(&ctx[0]);
     bool ok = true;
     for (uint32_t i = 1; i < nw; i++) pthread_join(th[i], NULL);
+    pthread_mutex_lock(&load.mu);
+    load.done = true;
+    pthread_cond_signal(&load.wake);
+    pthread_mutex_unlock(&load.mu);
+    if (watched) pthread_join(watch_th, NULL);
+    if (load.stop) ok = false;
     if (dense_started) pthread_join(dense_th, NULL);
     else m5_dense_print_worker(&dense);
     if (!dense.ok) ok = false;
@@ -79400,29 +79589,47 @@ static bool m5_ram_tier_init(ds4_m5_gpu_graph *g, const ds4_model *m, const ds4_
         g->weights_print[1] += ctx[i].print[1];
         if (ctx[i].print_ms > print_ms) print_ms = ctx[i].print_ms;
     }
-    free(jobs);
-    free(keys);
 #ifdef POSIX_FADV_DONTNEED
     (void)posix_fadvise(m->fd, 0, 0, POSIX_FADV_DONTNEED);
 #endif
-    if (!ok) return false;
+    if (ok) ok = m5_load_look(&load, "embeddings");
     /* Optional host-resident token_embd (frees ~856 MiB VRAM for +330 hot experts; zero steady-state disk reads) */
-    if (w->token_embd && getenv("DS4_M5_GPU_EMBD") == NULL) {
-        g->host_embd_file = g->packed && g->ram_choice.embd_file;
-        if (g->host_embd_file) {
-            const double t = m5_now_ms();
-            g->host_embd = (uint8_t *)(uintptr_t)(m->map + w->token_embd->abs_offset);
-            m5_print_bytes(g->host_embd, w->token_embd->bytes, 1ull << 44, g->weights_print);
-            embd_ms = m5_now_ms() - t;
-        } else g->host_embd = xmalloc((size_t)w->token_embd->bytes);
-        if (!g->host_embd_file && !m5_pread_print(m->fd, g->host_embd, w->token_embd->bytes, w->token_embd->abs_offset, 1ull << 44, g->weights_print, &embd_ms)) {
-            free(g->host_embd);
-            g->host_embd = NULL;
-            return false;
-        }
+    const bool embd_here = w->token_embd && getenv("DS4_M5_GPU_EMBD") == NULL;
+    if (ok && embd_here) {
+        const uint64_t bytes = w->token_embd->bytes, off = w->token_embd->abs_offset;
+        if (!(g->packed && g->ram_choice.embd_file)) {
+            g->host_embd = xmalloc((size_t)bytes);
+            ok = m5_pread_print(m->fd, g->host_embd, bytes, off, 1ull << 44, g->weights_print, &embd_ms, load.on ? &load : NULL);
 #ifdef POSIX_FADV_DONTNEED
-        if (!g->host_embd_file) (void)posix_fadvise(m->fd, (off_t)w->token_embd->abs_offset, (off_t)w->token_embd->bytes, POSIX_FADV_DONTNEED);
+            (void)posix_fadvise(m->fd, (off_t)off, (off_t)bytes, POSIX_FADV_DONTNEED);
 #endif
+        }
+        if (load.on && !load.stop && g->ram_choice.embd_file) {      /* no RAM for them, or no longer */
+            const double t = m5_now_ms();
+            free(g->host_embd);
+            g->host_embd_file = true;
+            g->host_embd = (uint8_t *)(uintptr_t)(m->map + off);
+            m5_print_bytes(g->host_embd, bytes, 1ull << 44, g->weights_print);
+            embd_ms = m5_now_ms() - t;
+            ok = true;
+        }
+    }
+    if (ok) ok = m5_load_look(&load, "embeddings");      /* the last one that can still give something up */
+    if (ok && g->ram_choice.embd_file && g->host_embd && !g->host_embd_file) {
+        free(g->host_embd);
+        g->host_embd_file = true;
+        g->host_embd = (uint8_t *)(uintptr_t)(m->map + w->token_embd->abs_offset);
+    }
+    const uint64_t ram_bytes = load.pinned;
+    m5_load_end(&load);
+    free(jobs);
+    free(keys);
+    if (!ok) {
+        if (!g->host_embd_file) free(g->host_embd);
+        g->host_embd = NULL;
+        return false;
+    }
+    if (embd_here) {
         g->host_embd_stage = ds4_gpu_host_alloc((uint64_t)16u * g_ds4_m5.wide_residual_count * DS4_N_EMBD * sizeof(float));
         if (!g->host_embd_stage) return false;
         g->host_embd_chunk = ds4_gpu_host_alloc((uint64_t)T * DS4_N_EMBD * sizeof(float));
@@ -84534,7 +84741,7 @@ static bool qwen4_packed_open(ds4_engine *e, const ds4_engine_options *opt) {
 #else
     const uint64_t spare_kept = 384u, spare_whole = 204u;
 #endif
-    const uint64_t MiB = (uint64_t)1 << 20, margin = (spare ? strtoull(spare, NULL, 10) : spare_kept) * MiB, table = opt->ngrams_in_ram && m->ngram_tensor ? m->ngram_tensor->bytes : 0u;
+    const uint64_t MiB = (uint64_t)1 << 20, margin = (spare ? strtoull(spare, NULL, 10) : spare_kept) * MiB, table = g_qwen4_rows_here && m->ngram_tensor ? m->ngram_tensor->bytes : 0u;
     const uint64_t room = qx_host_room(qwen4_host_memory(table), table);      /* the table is in memory already */
     const char *profile = getenv("DS4_QWEN4_PROFILE"), *lend = getenv("DS4_QWEN4_LEND");
     const bool lends = lend && atoi(lend) > 0 && sessions == 1u && !e->glm_mtp && chunk > 8u;
@@ -84684,8 +84891,13 @@ static bool qwen4_packed_open(ds4_engine *e, const ds4_engine_options *opt) {
     uint8_t *const part_of = mapped ? xmalloc(1u << 20) : NULL;
     if (!mapped) g_qwen4_embedding = malloc(embedding.bytes);
     ok = ok && g_qwen4_embedding != NULL;
+    double counted = 0;
     for (uint64_t done = 0; ok && done < wanted;) {
         const uint64_t left = wanted - done, most = mapped ? 1u << 20 : 16u << 20, part = left < most ? left : most;
+        if (!mapped && ds4_ram_ms() - counted >= DS4_RAM_EVERY_MS) {      /* the experts are counted after it (qx_open) */
+            counted = ds4_ram_ms();
+            if (!ds4_ram_holds("Qwen4", "embeddings", done, left + 384u * MiB)) { ok = false; break; }
+        }
         const ssize_t k = pread(embedding.fd, mapped ? part_of : g_qwen4_embedding + done, part, (off_t)(embedding.pos + done));
         if (k < 0 && errno == EINTR) continue;
         if (k <= 0) { ok = false; fprintf(stderr, "ds4: Qwen4 packed: cannot read the token embedding\n"); break; }
@@ -85316,14 +85528,14 @@ static int ds4_engine_open_internal(ds4_engine **out,
                  load_output_optional);
 #ifdef DS4_HAS_QWEN4_PACKED
     if (g_qwen4_packed && !opt->inspect_only && e->model.ngram_tensor && e->model.ngram_tensor->type == DS4_TENSOR_IQ4_NL) {
-        g_qwen4_rows_here = opt->ngrams_in_ram;
         if (!qx_ngram_open(e->model.ngram_fd, e->model.ngram_file_offset, e->model.ngram_tensor->dim[1], opt->ngrams_in_ram)) {
             fprintf(stderr, "ds4: cannot open the Qwen n-grams: %s\n", strerror(errno));
             ds4_engine_close(e);
             return 1;
         }
+        g_qwen4_rows_here = qx_ngram_in_memory() != 0;       /* not when the RAM did not hold them */
         fprintf(stderr, "ds4: Qwen IQ4_NL n-grams: %.2f GiB, %s\n", (double)e->model.ngram_tensor->bytes / 1073741824.0,
-                opt->ngrams_in_ram ? "resident in host RAM" : "read from the disk");
+                g_qwen4_rows_here ? "resident in host RAM" : "read from the disk");
     } else
 #endif
     if (opt->ngrams_in_ram && !opt->inspect_only && !model_preload_ngrams(&e->model)) {

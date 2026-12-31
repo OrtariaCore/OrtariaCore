@@ -33,7 +33,9 @@ static inline bool ds4_linux_nonmovable_memory(uint64_t *bytes) {
     *bytes = ds4_win_memory_free();
     return true;
 #endif
-    FILE *fp = fopen("/proc/meminfo", "r");
+    /* DS4_RAM_TEST_MEMINFO: another file, for the tests: memory that others take while a model loads, without taking any */
+    const char *const other = getenv("DS4_RAM_TEST_MEMINFO");
+    FILE *fp = fopen(other && *other ? other : "/proc/meminfo", "r");
     if (!fp) return false;
     const bool ok = ds4_linux_nonmovable_memory_parse(fp, bytes);
     fclose(fp);
@@ -107,6 +109,7 @@ static inline uint64_t ds4_linux_cgroup_room(void) {
 #endif
     char line[4096], dir[4096 + 64];
     uint64_t room = UINT64_MAX;
+    if (getenv("DS4_RAM_TEST_NO_GROUP")) return room;      /* the tests: a made-up machine only, not the group they run in */
     FILE *fp = fopen("/proc/self/cgroup", "r");
     while (fp && fgets(line, sizeof(line), fp)) {
         line[strcspn(line, "\n")] = 0;
@@ -116,7 +119,7 @@ static inline uint64_t ds4_linux_cgroup_room(void) {
         const bool v2 = !names[1];
         if (!v2 && strcmp(names + 1, "memory")) continue;
         const char *const top = v2 ? "/sys/fs/cgroup" : "/sys/fs/cgroup/memory";
-        if (!strcmp(path, "/") || strstr(path, "..")) path = "";      /* the group of a container is its root */
+        if (!strcmp(path, "/") || strstr(path, "..")) *path = 0;      /* the group of a container is its root */
         snprintf(dir, sizeof(dir), "%s%s", top, path);
         const uint64_t left = ds4_linux_group_room(dir, strlen(top), v2);
         if (left < room) room = left;

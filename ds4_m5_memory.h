@@ -1,13 +1,13 @@
 #ifndef DS4_M5_MEMORY_H
 #define DS4_M5_MEMORY_H
-/* NemoChonk (Mistral 5, packed experts): what goes in RAM, counted before any of it is taken.  No card needed: tests/test_m5_memory.c. */
+/* NemoChonk (Mistral 5, packed experts): what goes in RAM, counted before any of it is taken, then again while it is.  What must stay free of
+ * the machine or of a control group: ds4_ram_watch.h.  No card needed: tests/test_m5_memory.c. */
 #include <stdbool.h>
 #include <stdint.h>
+#include "ds4_ram_watch.h"
 
 #define M5_RAM_MIB        (1024ull * 1024ull)
 #define M5_RAM_WORK       (384u * M5_RAM_MIB)   /* taken after the count: heap, threads, page tables, driver (RSS of the runs of 28/12: 300 to 330 MiB) */
-#define M5_RAM_LEFT       (512u * M5_RAM_MIB)   /* never taken from the machine */
-#define M5_RAM_LEFT_GROUP (256u * M5_RAM_MIB)   /* never taken from the limit of a control group, where only this server lives */
 #define M5_RAM_REQUESTS   (64u * M5_RAM_MIB)    /* the least a server keeps for its large requests */
 
 typedef struct {
@@ -45,5 +45,23 @@ static inline m5_ram_choice m5_ram_choose(const m5_ram_need *n) {
     c.missing = M5_RAM_OVER;
 #undef M5_RAM_OVER
     return c;
+}
+
+/* While the model loads.  `n`: what was decided, less what was given up since; `taken` of it is in memory.  Nothing changes while the rest
+ * fits (ds4_ram_fits).  Else the same things go in the same order, until the whole margin is there again.  False: with nothing optional
+ * it does not fit even in half of the margin; c->missing is what the whole margin asks for, as at a new start. */
+static inline bool m5_ram_again(m5_ram_need *n, uint64_t taken, const ds4_ram_now *now, m5_ram_choice *c) {
+    const uint64_t total = n->forced + M5_RAM_WORK + n->shadow + n->mark * n->n_marks + n->embd + n->requests;
+    if (taken > total) taken = total;
+    n->grow = 0;                                /* the card is full by now */
+    if (ds4_ram_fits(now, total - taken)) return true;
+    n->room = ds4_ram_plus(taken, now->room);
+    *c = m5_ram_choose(n);
+    if (c->missing && c->total > ds4_ram_plus(taken, now->low)) return false;
+    n->shadow = c->shadow;
+    n->n_marks = c->n_marks;
+    if (c->embd_file) n->embd = 0;
+    n->requests = c->requests;
+    return true;
 }
 #endif

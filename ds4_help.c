@@ -522,6 +522,12 @@ static void print_examples(FILE *fp, const help_colors *c, ds4_help_tool tool, c
     } else if (topic_is(topic, "steering")) {
         opt(fp, c, "steer FFN", "./ds4 -p \"Write tersely\" --dir-steering-file dir.bin --dir-steering-ffn 0.8");
     } else if (tool == DS4_HELP_SERVER || topic_is(topic, "api") || topic_is(topic, "kv-cache")) {
+        if (tool == DS4_HELP_SERVER) {
+            opt(fp, c, "NemoChonk", "./scripts/serve-auto.sh DIR 8080");
+            opt(fp, c, "Qwen4", "./scripts/serve-qwen4-auto.sh FILE-00001-of-00002.gguf 8080");
+            opt(fp, c, "Muse Glimmer", "MODELS=DIR PORT=8080 ./scripts/serve-glimmer.sh");
+            para(fp, c, "These scripts choose the settings for your card, then start ds4-server. The top of each one lists what can be changed.");
+        }
         opt(fp, c, "local API", "./ds4-server --ctx 100000 --kv-disk-dir ~/.ds4/server-kv --kv-disk-space-mb 8192");
         opt(fp, c, "curl", "curl http://127.0.0.1:8000/v1/models");
     } else if (tool == DS4_HELP_AGENT || topic_is(topic, "sessions") || topic_is(topic, "tools")) {

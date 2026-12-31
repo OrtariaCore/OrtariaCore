@@ -80,7 +80,8 @@ typedef struct { uint64_t uses, hits, asked, found, bytes_in, bytes_out, swaps; 
 void qx_get_stats(qx_stats *s, int reset);
 
 /* n-gram rows in IQ4_NL: 16 rows of 128 values for a token */
-int  qx_ngram_open(int fd, uint64_t pos, uint64_t rows, int in_memory);
+int  qx_ngram_open(int fd, uint64_t pos, uint64_t rows, int in_memory);      /* in_memory: when the RAM holds them, else from the disk */
+int  qx_ngram_in_memory(void);
 int  qx_ngram_begin(const uint32_t *rows, size_t n);      /* starts the reads of at most 256 rows */
 int  qx_ngram_more(const uint32_t *rows, size_t n);       /* more rows for the same batch, 256 in all; 0: the batch is given up */
 int  qx_ngram_end(float *out);                            /* waits for them: n x 128 values */

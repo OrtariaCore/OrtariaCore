@@ -66,6 +66,34 @@ images), and 32 MiB at most (64 with images). A document of 225,000 tokens is ab
 
 Smaller requests do not wait for the large ones. Muse Glimmer has its own limits.
 
+## When the RAM is short
+
+NemoChonk, Qwen4 (packed files) and Muse Glimmer count the free RAM before they take any, and again every 50 ms while they
+load, for other programs take some too. They leave 512 MiB to the machine and 256 MiB to their control group (`MEMCAP`, a
+container). When less than half of that would be left at the end, they give up what is only there for speed:
+
+| Model | Given up, in this order |
+| --- | --- |
+| NemoChonk | second copies of the experts, states of the prompts kept in RAM, then the embeddings are read from the file |
+| Qwen4 | the n-gram table is read from the disk, the second copies of the experts |
+| Muse Glimmer | nothing: all it keeps in RAM is needed |
+
+The answers stay the same, only slower. If that is not enough, the server frees everything and exits with code 1, after a
+sentence for you and one line for programs, on stderr:
+
+```
+ds4-error: {"code":"ram_short","model":"NemoChonk","stage":"loading","limit":"machine","needed_mib":22678,"available_mib":22369,"missing_mib":309}
+```
+
+| Field | Values |
+| --- | --- |
+| `code` | `ram_short`: not enough RAM. `ram_pin_failed`: the RAM is there, but the driver refuses to pin it (NemoChonk) |
+| `stage` | `start`: nothing was taken yet. `loading`, `embeddings`: other programs took RAM meanwhile |
+| `limit` | `machine`: close programs. `group`: raise `MEMCAP`, or the limit of the container |
+| `missing_mib` | MiB to free before the next try |
+
+The count stops once the model is loaded. Windows follows the same rules, and has not been tried with a real card.
+
 ## Multiple sessions
 
 ```sh

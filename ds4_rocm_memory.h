@@ -21,7 +21,7 @@ static inline bool ds4_rocm_allocation_fits(size_t bytes, bool host = false) {
     if (!host && !ds4_rocm_uses_host_ram()) return true;
     uint64_t available;
     /* What stays for the system.  A processor with graphics takes everything from there: 2 GiB.  A card has its own memory, and what the
-     * engine pins beside it was counted before (m5_ram_decide in ds4.c leaves 512 MiB, 256 in a control group): only a last guard. */
+     * engine pins beside it was counted before (ds4_ram_watch.h leaves 512 MiB, 256 in a control group): only a last guard. */
     const uint64_t reserve = (ds4_rocm_uses_host_ram() ? 2048ull : 256ull) << 20;
     if (!ds4_linux_nonmovable_memory(&available)) {
         fprintf(stderr, "ds4: ROCm cannot read usable host memory; allocation refused\n");

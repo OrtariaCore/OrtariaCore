@@ -8,11 +8,14 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <fcntl.h>
 #include <map>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <sys/mman.h>
 #include <thread>
@@ -21,6 +24,7 @@
 #ifdef DS4_WIN_CARD
 #include "../../os/windows/ds4_win_gpu.h"
 #endif
+#include "../../ds4_ram_watch.h"
 using namespace qx;
 
 namespace {
@@ -35,7 +39,7 @@ const bool AHEAD = number("DS4_QWEN4_AHEAD", 1, 0, 1) > 0;                // a p
 const bool SPLIT = number("DS4_QWEN4_SPLIT", 1, 0, 1) > 0;                // the shared expert of a single token in two blocks
 const double QUOTA = number("DS4_QWEN4_QUOTA", 0.7, 0, 1);              // of its even share: what a layer always keeps on the card
 struct entry { uint64_t off, bytes, row_bytes; const char *dev; int packed; uint32_t rows; };
-struct shape { size_t bytes; int n = 0, nv = 0, nh = 0, own = 0, twice = 0; char *v = nullptr, *h = nullptr, *lent = nullptr; std::vector<int> owner; std::vector<float> score; };   // experts of one size, whatever their layer; the places from `own` on are in `lent`; twice: how many experts of the card have a second copy in memory
+struct shape { size_t bytes; int n = 0, nv = 0, nh = 0, own = 0, twice = 0, spare = 0; char *v = nullptr, *h = nullptr, *second = nullptr, *lent = nullptr; std::vector<int> owner; std::vector<float> score; };   // experts of one size, whatever their layer; the places from `own` on are in `lent`; twice: how many experts of the card have a second copy in memory; its first `spare` copies are in `second`: nothing needs them
 struct expert { int shape = 0, v = -1, h = -1, stage = -1; float score = 0; double seen = 0, missed = -1e18; };      // missed: the pass that last had to bring it
 struct swap_t { int in, out, stage, home; cudaEvent_t e; };   // `in` waits in `stage` for the place of `out`, whose bytes go to `home`
 struct limbo { int stage; cudaEvent_t e; };
@@ -48,7 +52,8 @@ struct engine {
     std::vector<entry> dense; char *arena = nullptr; size_t arena_bytes = 0;
     int up_type[QX_LAYERS] = {}, down_type[QX_LAYERS] = {}; const char *shared[QX_LAYERS] = {}; const char **table = nullptr;    // table: on the card, full only
     std::vector<shape> shapes; std::vector<expert> x;
-    char *host = nullptr; size_t host_bytes = 0;
+    char *host = nullptr, *second = nullptr; size_t host_bytes = 0, second_bytes = 0;      // second: copies that can be given up while the model loads, not in host_bytes
+    std::atomic<size_t> host_written{0}, second_written{0};      // while it loads
     char *lent = nullptr, *stage2 = nullptr; size_t lent_bytes = 0; bool away = false;                                              // away: a prompt has it
     char *stage = nullptr; size_t stage_one = 0; std::vector<int> stage_free; std::deque<limbo> waiting; std::vector<swap_t> swaps; std::vector<cudaEvent_t> events;
     float inc = 1; double passes = 0; int held[QX_LAYERS] = {}, quota = 0; lowest low[QX_LAYERS];
@@ -159,7 +164,7 @@ bool load_dense(const qx_tensor *dense, int n_dense, bool mixers8, char **arena,
 int id_of(int l, int e) { return l*QX_EXPERTS + e; }
 char *place(const shape &z, int v) { return v < z.own ? z.v + (size_t)v*z.bytes : z.lent + (size_t)(v - z.own)*z.bytes; }
 const char *where(const expert &x) { return x.stage >= 0 ? E.stage + (size_t)x.stage*E.stage_one : x.v >= 0 ? place(E.shapes[x.shape], x.v) : nullptr; }
-char *home(const expert &x) { return E.shapes[x.shape].h + (size_t)x.h*E.shapes[x.shape].bytes; }
+char *home(const expert &x) { const shape &z = E.shapes[x.shape]; return x.h < z.spare ? z.second + (size_t)x.h*z.bytes : z.h + (size_t)(x.h - z.spare)*z.bytes; }
 
 // ---- One more layer, all of it on the card whatever the others do: the predictor --------------------------------------------
 enum { MORE = QX_LAYERS - 1 };
@@ -168,11 +173,11 @@ struct { bool on = false; char *arena = nullptr, *experts = nullptr; size_t aren
          size_t held = 0, lend = 0; char *copy = nullptr; bool away = false; } M;
 #ifdef DS4_WIN_CARD
 // The experts in memory are pinned up to a point.  A copy is made in two parts where it crosses it, or the end of the pinned part of the predictor.
-size_t win_pinned = 0, win_more_pinned = 0;
+size_t win_pinned = 0, win_second_pinned = 0, win_more_pinned = 0;
 cudaError_t win_copy(void *to, const void *from, size_t n, cudaMemcpyKind kind, cudaStream_t st) {
     if (kind != cudaMemcpyDeviceToDevice) {
         const char *const p = kind == cudaMemcpyDeviceToHost ? (const char *)to : (const char *)from;
-        for (const char *const end : {E.host ? E.host + win_pinned : nullptr, M.copy ? M.copy + win_more_pinned : nullptr}) if (end && p < end && end < p + n) {
+        for (const char *const end : {E.host ? E.host + win_pinned : nullptr, E.second ? E.second + win_second_pinned : nullptr, M.copy ? M.copy + win_more_pinned : nullptr}) if (end && p < end && end < p + n) {
             const size_t a = end - p; const cudaError_t e = cudaMemcpyAsync(to, from, a, kind, st);
             return e != cudaSuccess ? e : cudaMemcpyAsync((char *)to + a, (const char *)from + a, n - a, kind, st);
         }
@@ -180,7 +185,7 @@ cudaError_t win_copy(void *to, const void *from, size_t n, cudaMemcpyKind kind, 
     return cudaMemcpyAsync(to, from, n, kind, st);
 }
 #define cudaMemcpyAsync win_copy
-#define cudaHostUnregister(p) ds4_win_unpin_start(p, (p) == E.host ? win_pinned : win_more_pinned)
+#define cudaHostUnregister(p) ds4_win_unpin_start(p, (p) == E.host ? win_pinned : (p) == E.second ? win_second_pinned : win_more_pinned)
 #endif
 void more_close() { if (M.copy) { cudaHostUnregister(M.copy); munmap(M.copy, M.held); } cudaFree(M.arena); cudaFree(M.experts); cudaFree(M.table); if (!M.before.empty()) E.dense = M.before; M = {}; }
 bool more_known(const qx_layer &q) {
@@ -214,6 +219,42 @@ bool more_open(const qx_tensor *dense, int n_dense, const qx_layer &q, size_t le
     return M.on = true;
 }
 
+// The RAM while the experts are read (ds4_ram_watch.h): they are written as they come, so others may take their place meanwhile.  When it
+// falls short the second copies go; without any left the load stops, and what was written goes back at once.
+struct ram_watch {
+    enum { WORK = 384 };                                     // MiB: what the process takes after the experts, not counted before (qx_host_room leaves more)
+    std::shared_mutex use;                                   // shared: a thread writes an expert in memory
+    std::mutex mu; std::condition_variable wake; bool done = false; std::thread th;
+    std::atomic<bool> stop{false};
+    size_t left() const { return E.host_bytes + E.second_bytes - E.host_written - E.second_written + ((size_t)WORK << 20); }
+    void drop_second() {
+        for (auto &x : E.x) if (x.h >= 0 && x.h < E.shapes[x.shape].spare) x.h = -1;
+        for (auto &z : E.shapes) { z.twice = z.nv - z.own; }      // those of the lent places stay
+        munmap(E.second, E.second_bytes); E.second = nullptr; E.second_bytes = 0; E.second_written = 0; E.copies = false;
+    }
+    void look() {
+        if (stop) return;
+        ds4_ram_now now = ds4_ram_look();
+        if (ds4_ram_fits(&now, left())) return;
+        std::unique_lock<std::shared_mutex> all(use);
+        if (E.second) {
+            fprintf(stderr, "ds4: RAM is short while loading (%s): Qwen4 gives up %.0f MiB of second copies of experts\n", ds4_ram_limit(now.group), (double)E.second_bytes/1048576.0);
+            const int64_t back = (int64_t)(size_t)E.second_written; drop_second(); now.room += back; now.low += back;
+            if (ds4_ram_fits(&now, left())) return;
+        }
+        stop = !ds4_ram_holds("Qwen4", "loading", E.host_written, left());
+        if (stop && E.host) { munmap(E.host, E.host_bytes); E.host = nullptr; }
+    }
+    void start() {
+        look();
+        if (!stop) th = std::thread([this] {
+            std::unique_lock<std::mutex> g(mu);
+            while (!wake.wait_for(g, std::chrono::milliseconds(DS4_RAM_EVERY_MS), [this] { return done; })) { g.unlock(); look(); g.lock(); if (stop) break; }
+        });
+    }
+    bool end() { if (th.joinable()) { { std::lock_guard<std::mutex> g(mu); done = true; } wake.notify_all(); th.join(); look(); } return !stop; }
+    ~ram_watch() { (void)end(); }
+};
 uint64_t expert_cap() { const char *v = getenv("DS4_QWEN4_EXPERT_MIB"); return v ? strtoull(v, 0, 10) << 20 : UINT64_MAX; }
 bool load_experts(const qx_open_args *a) {
     const int L = a->n_layers;
@@ -280,14 +321,27 @@ bool load_experts(const qx_open_args *a) {
         // those of the lent places at least: when a prompt has the places, memory holds their experts
         if (!E.full && !E.copies) { s.twice = std::max(s.nv - s.own, std::min(s.nv, (int)(twice*((double)s.n*s.bytes/total)/s.bytes))); s.nh += s.twice; twice_all += s.twice*s.bytes; }
         if (!ok(cudaMalloc(&s.v, std::max<size_t>(1, s.own*s.bytes)), "experts")) return false;
-        held += s.nv*s.bytes; E.host_bytes += s.nh*s.bytes;
+        s.spare = E.full ? 0 : E.copies ? s.own : s.twice - (s.nv - s.own);
+        held += s.nv*s.bytes; E.host_bytes += (s.nh - s.spare)*s.bytes; E.second_bytes += s.spare*s.bytes;
+    }
+    if (E.host_bytes + E.second_bytes) {
+        if (a->host_limit && E.host_bytes + E.second_bytes > a->host_limit) {
+            ds4_ram_report("ram_short", "Qwen4", "start", E.host_bytes + E.second_bytes, a->host_limit, ds4_ram_look().group);
+            fprintf(stderr, "ds4: Qwen4 packed: %.2f GiB of experts do not fit the card, more than the %.2f GiB allowed in memory\n", (E.host_bytes + E.second_bytes)/1073741824.0, a->host_limit/1073741824.0);
+            return false;
+        }
+    }
+    if (E.second_bytes) {
+        E.second = (char *)mmap(0, E.second_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (E.second == MAP_FAILED) { E.second = nullptr; return ok(cudaErrorMemoryAllocation, "second copies of experts"); }
+        (void)madvise(E.second, E.second_bytes, MADV_HUGEPAGE);
+        size_t at = 0; for (auto &s : E.shapes) { s.second = E.second + at; at += s.spare*s.bytes; }
     }
     if (E.host_bytes) {
-        if (a->host_limit && E.host_bytes > a->host_limit) { fprintf(stderr, "ds4: Qwen4 packed: %.2f GiB of experts do not fit the card, more than the %.2f GiB allowed in memory\n", E.host_bytes/1073741824.0, a->host_limit/1073741824.0); return false; }
         E.host = (char *)mmap(0, E.host_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (E.host == MAP_FAILED) { E.host = nullptr; return ok(cudaErrorMemoryAllocation, "host experts"); }
         (void)madvise(E.host, E.host_bytes, MADV_HUGEPAGE);
-        size_t at = 0; for (auto &s : E.shapes) { s.h = E.host + at; at += s.nh*s.bytes; }
+        size_t at = 0; for (auto &s : E.shapes) { s.h = E.host + at; at += (s.nh - s.spare)*s.bytes; }
     }
     // the best scores on the card; without scores, every layer gets its share
     std::vector<int> used(E.shapes.size(), 0);
@@ -303,27 +357,37 @@ bool load_experts(const qx_open_args *a) {
     std::vector<int> layers; for (int l = 0; l < L; ++l) if (a->layer[l].used) layers.push_back(l);
     { size_t at = 0; for (int l : layers) { E.shared[l] = sh + at; at += 2*glu_size(M5R_Q8_0) + down_size(M5R_Q8_0); } }
     const int one = QX_EXPERTS + 1;
-    if (!parallel((int)layers.size()*one, [&](int i, std::vector<uint8_t> &raw, std::vector<uint8_t> &rec) {
+    ram_watch W;
+    if (E.host || E.second) W.start();
+    if (W.stop || !parallel((int)layers.size()*one, [&](int i, std::vector<uint8_t> &raw, std::vector<uint8_t> &rec) {
         const int l = layers[i/one], e = i % one; const qx_layer &q = a->layer[l];
         if (e == QX_EXPERTS) return read_expert(q.sh_gate, q.sh_up, q.sh_down, 0, raw, rec) && ok(cudaMemcpy((void *)E.shared[l], rec.data(), rec.size(), cudaMemcpyHostToDevice), "shared expert");
         if (!read_expert(q.gate, q.up, q.down, e, raw, rec)) { fprintf(stderr, "ds4: cannot read expert %d of layer %d\n", e, l); return false; }
         const expert &x = E.x[id_of(l, e)];
-        if (x.h >= 0) memcpy(home(x), rec.data(), rec.size());
+        {
+            std::shared_lock<std::shared_mutex> g(W.use);
+            if (W.stop) return false;
+            if (x.h >= 0) { const bool two = x.h < E.shapes[x.shape].spare; memcpy(home(x), rec.data(), rec.size()); (two ? E.second_written : E.host_written) += rec.size(); }
+        }
         return x.v < 0 || ok(cudaMemcpy((void *)where(x), rec.data(), rec.size(), cudaMemcpyHostToDevice), "expert");
-    })) return false;
+    }) || !W.end()) return false;
 #ifdef DS4_WIN_CARD
     if (E.host) win_pinned = ds4_win_pin_start(E.host, E.host_bytes, "experts");
+    if (E.second) win_second_pinned = ds4_win_pin_start(E.second, E.second_bytes, "second copies of experts");
 #else
     if (E.host && !ok(cudaHostRegister(E.host, E.host_bytes, cudaHostRegisterDefault), "pinned experts")) return false;
+    if (E.second && !ok(cudaHostRegister(E.second, E.second_bytes, cudaHostRegisterDefault), "pinned experts")) return false;
 #endif
+    twice_all = 0; if (!E.full && !E.copies) for (const auto &s : E.shapes) twice_all += s.twice*s.bytes;
+    const size_t in_memory = E.host_bytes + E.second_bytes;
     if (E.full) {
         std::vector<const char *> t((size_t)L*one, nullptr);
         for (int l : layers) { for (int e = 0; e < QX_EXPERTS; ++e) t[(size_t)l*one + e] = where(E.x[id_of(l, e)]); t[(size_t)l*one + QX_EXPERTS] = E.shared[l]; }
         if (!ok(cudaMalloc(&E.table, t.size()*sizeof t[0]), "table") || !ok(cudaMemcpy(E.table, t.data(), t.size()*sizeof t[0], cudaMemcpyHostToDevice), "table")) return false;
     }
-    E.stats.vram_experts = held + (E.full ? 0 : STAGE*E.stage_one); E.stats.vram_dense = E.arena_bytes + shared; E.stats.host = E.host_bytes; E.stats.full = E.full; E.stats.copies = E.copies;
+    E.stats.vram_experts = held + (E.full ? 0 : STAGE*E.stage_one); E.stats.vram_dense = E.arena_bytes + shared; E.stats.host = in_memory; E.stats.full = E.full; E.stats.copies = E.copies;
     fprintf(stderr, "ds4: Qwen4 packed: experts %.2f GiB, %.0f %% on the card%s, %.2f GiB in memory%s; dense and shared %.2f GiB\n", total/1073741824.0, 100.0*held/total, a->profile ? "" : " (no profile)",
-            E.host_bytes/1073741824.0, E.full ? "" : E.copies ? " (all of them)" : " (one copy)", E.stats.vram_dense/1073741824.0);
+            in_memory/1073741824.0, E.full ? "" : E.copies ? " (all of them)" : " (one copy)", E.stats.vram_dense/1073741824.0);
     if (twice_all) fprintf(stderr, "ds4: Qwen4 packed: %.2f GiB of them are a second copy of experts of the card, which leave it without being copied back\n", twice_all/1073741824.0);
     return true;
 }
@@ -1057,5 +1121,5 @@ void qx_get_stats(qx_stats *s, int reset) {
     *s = E.stats; double a = 0, b = 0; for (const auto &z : E.shapes) { a += (double)z.nv*z.bytes; b += (double)z.n*z.bytes; } s->resident = b > 0 ? a/b : 0;
     if (reset) E.stats.uses = E.stats.hits = E.stats.bytes_in = E.stats.bytes_out = E.stats.swaps = E.stats.asked = E.stats.found = 0, E.stats.waited = 0;
 }
-void qx_close(void) { if (E.host) { cudaHostUnregister(E.host); munmap(E.host, E.host_bytes); E.host = nullptr; } if (M.on) more_close(); E.on = false; }
+void qx_close(void) { if (E.host) { cudaHostUnregister(E.host); munmap(E.host, E.host_bytes); E.host = nullptr; } if (E.second) { cudaHostUnregister(E.second); munmap(E.second, E.second_bytes); E.second = nullptr; } if (M.on) more_close(); E.on = false; }
 }

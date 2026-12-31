@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <random>
 #include <set>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 enum { ROW = 72, ROWS = 200000, POS = 12345 };
@@ -180,6 +181,25 @@ int main(int argc, char **argv) {
     }
     verdict(before > 0 && mappings() == before && rings(false) == 1, "mappings of the rings after 12 openings");
     }
+#ifdef __linux__
+    if (part(5)) {
+    // the RAM is made up (ds4_ram_watch.h): enough for the table, too little from the start, or taken by others while it is read
+    char mem[] = "/tmp/ds4-ram-XXXXXX"; close(mkstemp(mem)); setenv("DS4_RAM_TEST_MEMINFO", mem, 1); setenv("DS4_RAM_TEST_NO_GROUP", "1", 1);
+    const auto left = [&](long mib) { char next[64]; snprintf(next, sizeof next, "%s.new", mem); FILE *const f = fopen(next, "w"); fprintf(f, "MemAvailable: %ld kB\n", mib << 10); fclose(f); rename(next, mem); };
+    const auto reads = [&](int in, uint64_t rows) {              // the first rows of what is open
+        const auto &r = ask[8]; std::vector<float> v(r.size()*128, -1.0f);
+        for (uint32_t x : r) if (x >= rows) return false;
+        return qx_ngram_read(r.data(), r.size(), v.data()) && (in != fd || !memcmp(v.data(), good[8].data(), v.size()*4));
+    };
+    left(2000); bool ok = qx_ngram_open(fd, POS, ROWS, 1) && qx_ngram_in_memory() && reads(fd, ROWS); verdict(ok, "enough RAM: the table is in memory"); qx_ngram_close();
+    left(600); ok = qx_ngram_open(fd, POS, ROWS, 1) && !qx_ngram_in_memory() && reads(fd, ROWS); verdict(ok, "too little RAM: from the disk, the same rows"); qx_ngram_close();
+    char big[] = "/tmp/qwen4-ngram-XXXXXX"; const int wide = mkstemp(big); unlink(big); const uint64_t rows = ((uint64_t)1 << 30)/ROW;      // holes: 1 GiB that costs nothing until it is read
+    if (ftruncate(wide, (off_t)(POS + rows*ROW))) return 1;
+    left(2000); std::thread others([&] { usleep(20000); left(400); });
+    ok = qx_ngram_open(wide, POS, rows, 1) && !qx_ngram_in_memory() && reads(wide, rows); others.join(); verdict(ok, "RAM taken while the table is read: given back, from the disk"); qx_ngram_close();
+    close(wide); unlink(mem); unsetenv("DS4_RAM_TEST_MEMINFO");
+    }
+#endif
     printf(failed ? "%d FAILED\n" : "all good\n", failed);
     return failed != 0;
 }

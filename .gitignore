@@ -169,3 +169,6 @@ __pycache__/
 tests/test_m5_half
 /tests/test_m5_rule
 /tests/test_m5_memory
+/tests/test_m5_load
+/tests/test_m5_load_stubs.o.c
+/tests/test_glimmer_ram

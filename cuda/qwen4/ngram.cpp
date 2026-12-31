@@ -10,6 +10,7 @@
 // came in then leave the cache of the kernel at once.  A row asked twice in a batch is read once, with or without it.
 #include "qx.h"
 #include "ngram_row.h"
+#include "../../ds4_ram_watch.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -290,20 +291,31 @@ extern "C" int qx_ngram_open(int fd, uint64_t pos, uint64_t rows, int in_memory)
     T.fd = fd; T.pos = pos; T.rows = rows;
     (void)posix_fadvise(fd, (off_t)pos, (off_t)(rows*ROW), POSIX_FADV_RANDOM);
     if (in_memory) {
-        const size_t n = rows*ROW, part = 64u << 20; std::atomic<size_t> next{0}; std::atomic<bool> ok{true};
-        T.memory = (uint8_t *)mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (T.memory == MAP_FAILED) { T.memory = nullptr; return 0; }
-        std::vector<std::thread> t;
-        for (int i = 0; i < 6; ++i) t.emplace_back([&] {
-            for (size_t p; ok && (p = next.fetch_add(part)) < n;) {
-                const size_t end = p + part < n ? p + part : n;
-                for (size_t a = p; a < end;) { const ssize_t k = pread(fd, T.memory + a, end - a, (off_t)(pos + a)); if (k <= 0) { if (k < 0 && errno == EINTR) continue; ok = false; return; } a += (size_t)k; }
-                (void)posix_fadvise(fd, (off_t)(pos + p), (off_t)(end - p), POSIX_FADV_DONTNEED);
-            }
-        });
-        for (auto &x : t) x.join();
-        if (!ok) { munmap(T.memory, n); T.memory = nullptr; }
-        return ok;
+        // The table is a comfort: when the RAM does not hold it, or no longer while it is read, the rows come from the disk
+        const size_t n = rows*ROW, part = 64u << 20, some = 8u << 20, beside = 384u << 20; std::atomic<size_t> next{0}, here{0}; std::atomic<bool> ok{true}, room{true}; std::atomic<double> last{0};
+        const auto look = [&] {
+            double then = last; const double t = ds4_ram_ms();
+            if (t - then < DS4_RAM_EVERY_MS || !last.compare_exchange_strong(then, t)) return;
+            const ds4_ram_now now = ds4_ram_look();
+            if (!ds4_ram_fits(&now, n - here + beside) && room.exchange(false))
+                fprintf(stderr, "ds4: RAM is short (%s): %.0f MiB for the Qwen n-grams, %.0f can be; they are read from the disk\n", ds4_ram_limit(now.group), (double)(n + beside)/1048576.0, (double)ds4_ram_plus(here, now.room)/1048576.0);
+        };
+        look();
+        if (room) {
+            T.memory = (uint8_t *)mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (T.memory == MAP_FAILED) { T.memory = nullptr; return 0; }
+            std::vector<std::thread> t;
+            for (int i = 0; i < 6; ++i) t.emplace_back([&] {
+                for (size_t p; ok && room && (p = next.fetch_add(part)) < n;) {
+                    const size_t end = p + part < n ? p + part : n;
+                    for (size_t a = p; a < end && room;) { const ssize_t k = pread(fd, T.memory + a, end - a < some ? end - a : some, (off_t)(pos + a)); if (k <= 0) { if (k < 0 && errno == EINTR) continue; ok = false; return; } a += (size_t)k; here += (size_t)k; look(); }
+                    (void)posix_fadvise(fd, (off_t)(pos + p), (off_t)(end - p), POSIX_FADV_DONTNEED);
+                }
+            });
+            for (auto &x : t) x.join();
+            if (!ok || !room) { munmap(T.memory, n); T.memory = nullptr; }
+            if (room) return ok;
+        }
     }
     const char *mib = getenv("DS4_QWEN4_PLE_CACHE_MIB");
     const uint64_t asked = mib ? strtoull(mib, nullptr, 10) << 20 : 0, places = asked/(ROW + 4) < rows ? asked/(ROW + 4) : rows;
@@ -375,3 +387,4 @@ extern "C" void qx_ngram_close(void) {                         // the file stays
     if (T.places) { munmap(T.tag, T.places*4); munmap(T.kept, T.places*ROW); }
     T.memory = nullptr; T.tag = nullptr; T.kept = nullptr; T.places = 0; T.fd = -1; T.n = 0; T.stats = {}; T.uring = false;
 }
+extern "C" int qx_ngram_in_memory(void) { return T.memory != nullptr; }

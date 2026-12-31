@@ -37,7 +37,7 @@ int act(int what) {
     return 1;
 }
 const char *const NAMES[] = {"places lent", "places back", "after a prompt", "decoded passes"};
-bool open_all() {
+bool open_all(size_t host_limit = (size_t)460 << 20) {
     const int type = M5R_IQ2_XXS; const size_t a = glu_size(type), b = down_size(type), sa = glu_size(M5R_Q8_0), sb = down_size(M5R_Q8_0);
     char name[] = "/dev/shm/ds4-moves-XXXXXX"; const int fd = mkstemp(name); if (fd < 0) return false;
     unlink(name);
@@ -55,15 +55,60 @@ bool open_all() {
     if (ftruncate(fd, (off_t)at)) return false;
     const size_t one = 2*a + b, MiB = 1 << 20; stub_card = (size_t)4 << 30;
     if (!qx_reserve(64)) return false;
-    qx_open_args o = {}; o.map = layer; o.layer = layer; o.n_layers = LAYERS; o.lend = 40*MiB; o.kept = MiB; o.host_limit = 460*MiB; o.host_spare = 60*MiB;
+    qx_open_args o = {}; o.map = layer; o.layer = layer; o.n_layers = LAYERS; o.lend = 40*MiB; o.kept = MiB; o.host_limit = host_limit; o.host_spare = 60*MiB;
     size_t f = 0, all = 0; cudaMemGetInfo(&f, &all); stub_card -= f - (STAGE*((one + 4095)/4096*4096) + 530*one + 64*MiB + LAYERS*(2*sa + sb) + 40*MiB); o.reserve = 30*MiB;
-    if (!qx_open(&o) || E.full || E.copies || !E.lent) return false;
+    if (!qx_open(&o) || E.full || (E.copies && host_limit) || !E.lent) return false;
     for (auto &x : E.x) { const char *const p = where(x) ? where(x) : home(x); marks.emplace_back(p, p + MARK); }
     return true;
 }
+// Others take the RAM while the experts are read (ds4_ram_watch.h): `take` MiB once `at` MiB of them are in memory.  The RAM that is free is made
+// up, in a file; a process for each case, for the experts are loaded once.
+#ifndef DS4_WIN_CARD
+int ram(const char *what, size_t limit, long free_mib, long at, long take, int expected) {      // expected: 0 as before, 1 without the second copies, 2 stops
+    fflush(stdout);
+    if (!fork()) {
+        char name[] = "/tmp/ds4-ram-XXXXXX", next[64], said[] = "/tmp/ds4-said-XXXXXX"; close(mkstemp(name)); snprintf(next, sizeof next, "%s.new", name);
+        const int out = mkstemp(said); unlink(said); dup2(out, 2);
+        std::atomic<bool> end{false}; bool taken = false;
+        const auto now_free = [&] {
+            const long used = (E.host_written + E.second_written) >> 20; if (used >= at && at >= 0) taken = true;
+            FILE *const f = fopen(next, "w"); fprintf(f, "MemAvailable: %ld kB\n", std::max(0L, free_mib - used - (taken ? take : 0)) << 10); fclose(f); rename(next, name);
+        };
+        now_free(); setenv("DS4_RAM_TEST_MEMINFO", name, 1); setenv("DS4_RAM_TEST_NO_GROUP", "1", 1);
+        std::thread t([&] { while (!end) { now_free(); usleep(500); } });
+        const bool good = open_all(limit); end = true; t.join(); unlink(name);
+        int twice = 0, lent = 0; for (auto &x : E.x) twice += x.v >= 0 && x.h >= 0; for (auto &z : E.shapes) lent += z.nv - z.own;
+        int bad = good && wrong() ? 1 : 0;
+        if (good) for (int what : {3, 2, 0, 1, 3, 2, 0, 1}) { shuffle(); if (!act(what) || wrong()) bad = 1; }      // and it works as before with what is left
+        char text[8192] = ""; const ssize_t n = pread(out, text, sizeof text - 1, 0); text[n > 0 ? n : 0] = 0;
+        const char *const line = strstr(text, "ds4-error: "); long need = 0, have = 0, miss = 0;
+        const int read = line ? sscanf(line, "ds4-error: {\"code\":\"ram_short\",\"model\":\"Qwen4\",\"stage\":\"loading\",\"limit\":\"machine\",\"needed_mib\":%ld,\"available_mib\":%ld,\"missing_mib\":%ld}", &need, &have, &miss) : 0;
+        const bool right = expected == 2 ? !good && !E.host && !E.second && read == 3 && miss > 0 && miss == need - have : good && !bad && !line && (expected ? twice == lent && !E.second && !E.copies : twice > lent && E.second);
+        if (good) printf("%-74s goes on, %3d second copies, %3d of them needed%s\n", what, twice, lent, right ? "" : "  FAILED"); else printf("%-74s stops: %ld MiB missing%s\n", what, miss, right ? "" : "  FAILED");
+        if (!right) fputs(text, stdout);
+        fflush(stdout); _exit(!right);
+    }
+    int s = 0; wait(&s); return !WIFEXITED(s) || WEXITSTATUS(s);
+}
+int all_ram() {
+    const size_t some = (size_t)460 << 20;
+    int bad = ram("enough RAM", some, 1500, -1, 0, 0);
+    bad |= ram("enough RAM, a copy of every expert", 0, 1700, -1, 0, 0);
+    bad |= ram("300 MiB taken before the experts", some, 1200, 0, 300, 1);
+    bad |= ram("300 MiB taken after 100 MiB of experts", some, 1200, 100, 300, 1);
+    bad |= ram("300 MiB taken after 300 MiB of experts", some, 1200, 300, 300, 1);
+    bad |= ram("300 MiB taken after 200 MiB, a copy of every expert", 0, 1350, 200, 300, 1);
+    bad |= ram("800 MiB taken before the experts", some, 1200, 0, 800, 2);
+    bad |= ram("800 MiB taken after 150 MiB of experts", some, 1200, 150, 800, 2);
+    return bad;
+}
+#else
+int all_ram() { return 0; }
+#endif
 }  // namespace
-int main() {
+int main(int argc, char **argv) {
     setenv("DS4_QWEN4_KEEP", "0.9", 1);
+    if (argc > 1 && !strcmp(argv[1], "ram")) { const int bad = all_ram(); puts(bad ? "FAILED" : "PASS"); return bad; }
     if (!open_all()) { puts("not opened"); return 1; }
     int twice = 0; for (auto &x : E.x) twice += x.v >= 0 && x.h >= 0;
     printf("%d experts, %d on the card, %d of them in memory too, %d places lent to prompts\n", LAYERS*QX_EXPERTS, E.shapes[0].nv, twice, E.shapes[0].nv - E.shapes[0].own);

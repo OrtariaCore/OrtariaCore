@@ -929,7 +929,7 @@ test-qwen4-cuda-production: tests/test_qwen4_cuda_production
 	@for rows in 33 769 2049 8193; do ./tests/test_qwen4_cuda_production Q4-35B $$rows || exit 1; done
 endif
 
-ds4.o: ds4.c ds4.h ds4_ssd.h ds4_distributed.h ds4_gpu.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_deepseek41_gpu.h ds4_deepseek41_dspark.h ds4_linux_memory.h ds4_engram.h ds4_mistral5_vision.h ds4_m5_sample.h ds4_m5_layer.h ds4_m5_memory.h
+ds4.o: ds4.c ds4.h ds4_ssd.h ds4_distributed.h ds4_gpu.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_deepseek41_gpu.h ds4_deepseek41_dspark.h ds4_linux_memory.h ds4_engram.h ds4_mistral5_vision.h ds4_m5_sample.h ds4_m5_layer.h ds4_m5_memory.h ds4_ram_watch.h
 	$(CC) $(CFLAGS) -c -o $@ ds4.c
 
 ds4_image.o: ds4_image.c ds4_image.h third_party/iris/jpeg.h third_party/iris/png.h
@@ -1296,26 +1296,26 @@ ds4.o ds4_cpu.o ds4_cpu_test_hooks.o ds4_cuda_test_hooks.o ds4_metal.o ds4_cuda.
 cuda/mistral5/cpu.o: cuda/mistral5/cpu.cpp cuda/mistral5/cpu.h cuda/mistral5/act.h cuda/mistral5/pack.h
 	$(CXX) -O3 -std=c++17 -ffp-contract=off -pthread -Wall -Wextra -c -o $@ $<
 
-cuda/mistral5/iq.rocm.o cuda/qwen4/qx.rocm.o cuda/qwen4/draft.rocm.o: %.rocm.o: %.cu $(wildcard cuda/qwen4/*.h cuda/qwen4/*.cuh cuda/mistral5/*.h cuda/mistral5/*.cuh rocm/*_amd*.cuh rocm/compat/*.h) rocm/ds4_rocm_names.h ds4_rocm_memory.h
+cuda/mistral5/iq.rocm.o cuda/qwen4/qx.rocm.o cuda/qwen4/draft.rocm.o: %.rocm.o: %.cu $(wildcard cuda/qwen4/*.h cuda/qwen4/*.cuh cuda/mistral5/*.h cuda/mistral5/*.cuh rocm/*_amd*.cuh rocm/compat/*.h) rocm/ds4_rocm_names.h ds4_rocm_memory.h ds4_ram_watch.h
 	$(HIPCC) $(ROCM_PACKED_FLAGS) -c -o $@ -x hip $<
 
 cuda/mistral5/iq.o: cuda/mistral5/iq.cu $(wildcard cuda/mistral5/*.h cuda/mistral5/*.cuh)
 	$(NVCC) $(NVCCFLAGS) -std=c++17 -c -o $@ $<
 
-cuda/qwen4/qx.o: cuda/qwen4/qx.cu $(wildcard cuda/qwen4/*.h cuda/qwen4/*.cuh cuda/mistral5/*.h cuda/mistral5/*.cuh)
+cuda/qwen4/qx.o: cuda/qwen4/qx.cu ds4_ram_watch.h ds4_linux_memory.h $(wildcard cuda/qwen4/*.h cuda/qwen4/*.cuh cuda/mistral5/*.h cuda/mistral5/*.cuh)
 	$(NVCC) $(NVCCFLAGS) -std=c++17 -c -o $@ $<
 
 cuda/qwen4/draft.o: cuda/qwen4/draft.cu cuda/qwen4/draft.cuh cuda/qwen4/draft.h cuda/qwen4/quant.h cuda/mistral5/iq.h cuda/mistral5/put.cuh cuda/mistral5/pack.h
 	$(NVCC) $(NVCCFLAGS) -std=c++17 -c -o $@ $<
 
-cuda/qwen4/ngram.o: cuda/qwen4/ngram.cpp cuda/qwen4/qx.h cuda/qwen4/ngram_row.h
+cuda/qwen4/ngram.o: cuda/qwen4/ngram.cpp ds4_ram_watch.h ds4_linux_memory.h cuda/qwen4/qx.h cuda/qwen4/ngram_row.h
 	$(CXX) -O3 -std=c++17 $(NATIVE_CPU_FLAG) -pthread -Wall -c -o $@ $<
 
 ds4.o: cuda/qwen4/qx.h cuda/qwen4/lend.h cuda/qwen4/draft.h cuda/qwen4/suffix.h
 ds4_cuda.o: ds4_cuda.cu cuda/ds4_moves.cuh cuda/ds4_spans.cuh cuda/qwen4/qx.h cuda/qwen4/lend.h cuda/qwen4/draft.h cuda/version.h cuda/mistral5/iq.h ds4_gpu.h ds4_gpu_copy.h ds4_gpu_tp.h ds4_gpu_mgpu.h ds4_linux_memory.h ds4_deepseek41_gpu.h ds4_deepseek41_cuda.cuh ds4_glm53_vision_gpu.cuh ds4_deepseek4_vision_gpu.cuh ds4_qwen4_cuda.cuh ds4_mistral5_cuda.cuh cuda/mistral5/dsa.cuh cuda/mistral5/dsa_half.cuh cuda/mistral5/gdp.cuh ds4_image.h ds4_iq2_tables_cuda.inc cuda/mmq/ds4_mmq.h ds4_qwen4_index.cuh ds4_qwen4_conv.cuh ds4_mistral5_vision.h ds4_mistral5_vision.cuh ds4_m5_sample.h ds4_m5_layer.h
 	$(NVCC) $(NVCCFLAGS) -c -o $@ ds4_cuda.cu
 
-ds4_glimmer_cuda.o: ds4_glimmer_cuda.cu ds4_glimmer.h $(wildcard cuda/glimmer/*.cuh cuda/glimmer/*.h) cuda/mmq/ggml-common.h
+ds4_glimmer_cuda.o: ds4_glimmer_cuda.cu ds4_ram_watch.h ds4_linux_memory.h ds4_glimmer.h $(wildcard cuda/glimmer/*.cuh cuda/glimmer/*.h) cuda/mmq/ggml-common.h
 	$(NVCC) $(filter-out $(NVCC_ARCH_FLAGS),$(NVCCFLAGS)) $(GLIMMER_ARCH_FLAGS) -std=c++17 -c -o $@ $<
 
 ds4_glimmer.o ds4_glimmer_guide.o ds4_glimmer_image.o ds4_glimmer_text.o ds4_glimmer_server.o ds4_glimmer_store.o: %.o: %.c ds4_glimmer.h ds4_glimmer_store.h ds4_image.h ds4_glimmer_text.h ds4_glimmer_guide.h ds4_glimmer_server.h ds4_glimmer_unicode.inc
@@ -1348,6 +1348,13 @@ test-glimmer: tests/test_glimmer_split tests/test_glimmer_sample tests/test_glim
 	python3 tests/test_glimmer_cut.py ./tests/glimmer_fake_server
 	python3 tests/test_glimmer_private.py ./tests/glimmer_fake_server
 	python3 tests/test_glimmer_http.py ./tests/glimmer_fake_server
+
+# The RAM others take while Glimmer loads: its real loader, no card
+tests/test_glimmer_ram: tests/test_glimmer_ram.cpp tests/cudart_none.cpp ds4_glimmer_cuda.o ds4_glimmer.o ds4_glimmer_guide.o ds4_glimmer_text.o ds4_linux_memory.h
+	$(CXX) -O2 -std=c++17 -Wall -pthread -o $@ $(filter %.cpp %.o,$^) -lm
+.PHONY: test-glimmer-ram
+test-glimmer-ram: tests/test_glimmer_ram
+	./tests/test_glimmer_ram
 
 # The low-bit records against ggml's dequantization: no card.  make test-glimmer-low GGML_LIB=<directory of libggml-base.so> [GLIMMER_MODEL=..]
 tests/glimmer_fake_engine.o: tests/glimmer_fake_engine.c ds4_glimmer.h
@@ -1696,7 +1703,7 @@ clean:
 	rm -f tests/test_qwen4_mtp_prefill
 	rm -f tests/test_qwen4_generation
 	rm -f tests/test_qwen4_resident_arithmetic
-	rm -f tests/test_m5_sample tests/test_m5_t1 tests/test_m5_iq tests/test_m5_rule tests/test_m5_memory
+	rm -f tests/test_m5_sample tests/test_m5_t1 tests/test_m5_iq tests/test_m5_rule tests/test_m5_memory tests/test_m5_load tests/test_m5_load_stubs.o tests/test_m5_load_stubs.o.c tests/test_glimmer_ram
 	rm -f tests/test_qwen4_ple_prefetch
 	rm -f tests/test_web_recovery
 	rm -f tests/test_metal_ssd_experts
@@ -1842,7 +1849,7 @@ tests/test_m5_sample: tests/test_m5_sample.o $(CORE_OBJS)
 # Without a card: the draw of top_p and top_k, the count of the RAM, the settings of serve-auto.sh for each card
 tests/test_m5_rule: tests/test_m5_rule.c ds4_m5_sample.h
 	$(CC) $(CFLAGS) -I. -o $@ $< -lm
-tests/test_m5_memory: tests/test_m5_memory.c ds4_m5_memory.h ds4_linux_memory.h
+tests/test_m5_memory: tests/test_m5_memory.c ds4_m5_memory.h ds4_ram_watch.h ds4_linux_memory.h
 	$(CC) $(CFLAGS) -I. -o $@ $< -lm
 .PHONY: test-m5-host
 test-m5-host: tests/test_m5_rule tests/test_m5_memory
@@ -1850,6 +1857,18 @@ test-m5-host: tests/test_m5_rule tests/test_m5_memory
 	./tests/test_m5_memory
 	bash tests/test_serve_auto.sh
 	bash tests/test_serve_qwen4.sh
+
+# The RAM others take while NemoChonk loads: its real loader, a small model, a stand-in for the card and for the free RAM
+tests/test_m5_load.o: tests/test_m5_load.c ds4.c ds4.h ds4_gpu.h ds4_m5_memory.h ds4_ram_watch.h ds4_linux_memory.h cuda/qwen4/qx.h
+	$(CC) $(filter-out -ffast-math,$(CFLAGS)) -std=gnu11 -Wno-unused-function -I. -c -o $@ $<
+M5_LOAD_OBJS = ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_layer_pack.o ds4_engram.o
+tests/test_m5_load: tests/test_m5_load.o $(M5_LOAD_OBJS) tests/windows_stubs.sh
+	bash tests/windows_stubs.sh gcc tests/test_m5_load_stubs.o $< $(M5_LOAD_OBJS)
+	$(CC) -o $@ $< tests/test_m5_load_stubs.o $(M5_LOAD_OBJS) -lm -lpthread
+.PHONY: test-m5-load
+test-m5-load: tests/test_m5_load
+	@./tests/test_m5_load 0 & a=$$!; ./tests/test_m5_load 1 & b=$$!; ./tests/test_m5_load 2 & c=$$!; ./tests/test_m5_load 3; d=$$?; \
+	wait $$a && wait $$b && wait $$c && [ $$d = 0 ]
 
 tests/test_m5_iq.o: tests/test_m5_iq.cu cuda/mistral5/iq.h cuda/mistral5/cpu.h cuda/mistral5/pack.h
 	$(NVCC) $(NVCCFLAGS) -std=c++17 -c -o $@ $<
@@ -1888,12 +1907,13 @@ test-qwen4-suffix: tests/test_qwen4_suffix
 	./tests/test_qwen4_suffix
 
 # A copy that fails while experts change places: no card either, tests/cudart_none.cpp is the runtime
-tests/test_qwen4_moves: tests/test_qwen4_moves.cu tests/cudart_none.cpp cuda/qwen4/qx.cu cuda/mistral5/iq.o $(wildcard cuda/qwen4/*.h cuda/qwen4/*.cuh)
+tests/test_qwen4_moves: tests/test_qwen4_moves.cu tests/cudart_none.cpp cuda/qwen4/qx.cu ds4_ram_watch.h ds4_linux_memory.h cuda/mistral5/iq.o $(wildcard cuda/qwen4/*.h cuda/qwen4/*.cuh)
 	$(NVCC) -O1 -std=c++17 --use_fast_math -Xcompiler -march=x86-64-v3 -gencode arch=compute_86,code=sm_86 -c -o $@.o tests/test_qwen4_moves.cu
 	$(CXX) -O2 -std=c++17 -pthread -o $@ $@.o tests/cudart_none.cpp cuda/mistral5/iq.o
 .PHONY: test-qwen4-moves
 test-qwen4-moves: tests/test_qwen4_moves
 	./tests/test_qwen4_moves
+	./tests/test_qwen4_moves ram
 # The same with what Windows changes there: a part only of the experts in memory is pinned, and copies that cross its end are made in two
 .PHONY: test-qwen4-moves-windows
 test-qwen4-moves-windows: tests/test_qwen4_moves
@@ -1929,7 +1949,7 @@ test-qwen4-state: tests/test_qwen4_state
 	CUDA_VISIBLE_DEVICES= ./tests/test_qwen4_state
 
 # The cache of the n-gram rows against plain reads (no card)
-tests/test_qwen4_ngram: tests/test_qwen4_ngram.cpp cuda/qwen4/ngram.cpp cuda/qwen4/ngram_row.h cuda/qwen4/qx.h
+tests/test_qwen4_ngram: tests/test_qwen4_ngram.cpp cuda/qwen4/ngram.cpp cuda/qwen4/ngram_row.h cuda/qwen4/qx.h ds4_ram_watch.h ds4_linux_memory.h
 	$(CXX) -O2 -std=c++17 $(NATIVE_CPU_FLAG) -Wall -pthread -o $@ tests/test_qwen4_ngram.cpp cuda/qwen4/ngram.cpp
 .PHONY: test-qwen4-ngram
 test-qwen4-ngram: tests/test_qwen4_ngram

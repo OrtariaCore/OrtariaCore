@@ -1,5 +1,6 @@
 // Muse Glimmer 1.5 30B, CUDA engine: exact Q4_K, IQ3_S or low-bit weights, up to 32 rows per decode pass, wide prefill.
 #include "ds4_glimmer.h"
+#include "ds4_ram_watch.h"
 #include "cuda/glimmer/layout.cuh"
 #include "cuda/glimmer/mmq.cuh"
 #include "cuda/glimmer/iq3.cuh"
@@ -174,7 +175,7 @@ static bool gl_first(glm_engine *e, bool ok, const char *what) {
 }
 
 // ---- weights ---------------------------------------------------------------------------------
-struct gl_loader { glm_engine *e; const glf_file *f; char *stage; char *dstage; int *fail, *hfail; bool ok; };
+struct gl_loader { glm_engine *e; const glf_file *f; char *stage; char *dstage; int *fail, *hfail; bool ok; std::vector<size_t> held; };      // held: bytes taken of the RAM
 static const size_t GL_STAGE = (size_t)64 << 20;
 
 // Whether a block has several scales or mins, from the first rows.  gl_pack checks every block of the others.
@@ -206,8 +207,19 @@ static char *gl_arena(glm_engine *e, size_t n) {
     e->arena_used += (n + 255) & ~(size_t)255;
     return p;
 }
+// The RAM, every DS4_RAM_EVERY_MS while the model loads: `left` bytes of the embedding are still to be taken, then 256 MiB for the process.
+static bool gl_ram(gl_loader &l, size_t left, bool now) {
+    static double last;
+    if (l.ok && (now || ds4_ram_ms() - last >= DS4_RAM_EVERY_MS)) {
+        last = ds4_ram_ms();
+        size_t held = 0; for (size_t n : l.held) held += n;
+        if (!ds4_ram_holds("Glimmer", now ? "start" : "loading", held, left + ((size_t)256 << 20))) { snprintf(l.e->err, sizeof(l.e->err), "not enough RAM"); l.ok = false; }
+    }
+    return l.ok;
+}
 // The next bytes of a tensor into the staging buffer.
 static bool gl_fetch(gl_loader &l, const glf_tensor *t, size_t at, size_t n) {
+    if (!gl_ram(l, 0, false)) return false;
     if (glf_read(l.f, t->data + at, l.stage, n)) { snprintf(l.e->err, sizeof(l.e->err), "tensor %s: cannot read the file", t->name); l.ok = false; }
     return l.ok;
 }
@@ -296,9 +308,13 @@ static void gl_load_embedding(gl_loader &l) {
     if (!t) return;
     if (!gl_on_host(t)) { l.e->embd = gl_load_mat(l, name, GL_EMBD, GL_VOCAB, GL_F4).w; return; }
     void *p = nullptr;
+    if (!gl_ram(l, t->size, true)) return;
     if (cudaHostAlloc(&p, t->size, cudaHostAllocWriteCombined) != cudaSuccess) { char what[64]; snprintf(what, sizeof(what), "out of pinned memory (%zu MiB)", t->size >> 20); gl_load_err(l, name, what); return; }
-    l.e->host.push_back(p);
-    if (glf_read(l.f, t->data, p, t->size)) { gl_load_err(l, name, "cannot read the file"); return; }
+    l.e->host.push_back(p); l.held.push_back(t->size);
+    for (size_t at = 0; at < t->size; at += GL_STAGE) {
+        if (!gl_ram(l, 0, false)) return;
+        if (glf_read(l.f, t->data + at, (char *)p + at, std::min(t->size - at, GL_STAGE))) { gl_load_err(l, name, "cannot read the file"); return; }
+    }
     l.e->embd_host = p; l.e->embd_size = t->size; l.e->embd_q2k = t->type == GLF_Q2_K;
 #ifdef GLM_DEBUG
     if (getenv("GLM_EMBD_CARD")) { char *d; if (gl_new(l.e, d, t->size) && cudaMemcpy(d, p, t->size, cudaMemcpyHostToDevice) == cudaSuccess) l.e->embd_host = d; }
