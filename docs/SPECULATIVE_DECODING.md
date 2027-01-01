@@ -135,7 +135,32 @@ a guide (JSON, tools) never uses it. Penalties are refused by this server anyway
 not exist on Radeon cards. The reply then counts `copied_passes` and `copied_tokens` in
 `timings`.
 
-Its measure on an RTX 3090 is under way.
+Measured on an RTX 3090 (350 W) with the 16 GB file and its draft model: option off and on,
+two runs of each, same seeds. Eight files of 900 to 2400 tokens to give back with a few
+changes, four texts and four new programs; tokens per second, medians.
+
+| | Temperature | Off | On | Median of the ratios (worst to best) | Answers that changed |
+|---|---|---|---|---|---|
+| Files given back | 0 | 525 | 683 | +36 % (+18 to +130) | 4 of 8 |
+| Files given back | 1, `top_p` 0.95 | 505 | 665 | +32 % (+10 to +149) | 2 of 8 |
+| Texts | 0 and 1 | 113 and 104 | 105 and 104 | -0.2 % | 1 of 8 |
+| New programs | 0 and 1 | 183 and 195 | 182 and 195 | -0.1 % | 0 of 8 |
+
+The 105 comes from the one text that changed: its new answer is slower to guess. Power and
+memory were the same. It stays off because of the last column: the rule written
+before the measure wanted no answer to change, and 7 of 32 did. With the option off, the 32
+answers are those of version 1.2.1, token for token.
+
+Why they change: the whole model still chooses each token, but its scores carry a rounding
+that depends on how the text was cut into passes. Tokens of the same pass sit in the cache
+at the place of their row, and those of earlier passes at the place of their position, so
+the sums are made in another order, and the rounded cache makes the difference larger. On
+the card, a line of 32 rows gives the same scores, bit for bit, as a pass of 24 rows that
+starts at the same token. The same tokens one row further in a tree, which is what
+`DS4_GLIMMER_LOOKUP` does, or a pass that starts eight tokens later, move them by up to 2.4,
+and where two tokens are nearly equal the other one wins. The line avoids the first cause
+and not the second: it takes more tokens at a time, so the passes that follow start
+elsewhere. An answer in which nothing was copied did not change.
 
 The search for the passage and the lengths asked for come from Ember (MIT License,
 `licenses/ember-MIT.txt`).
