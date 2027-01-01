@@ -1,4 +1,4 @@
-// The server of Glimmer on the fake engine: PORT CTX [CACHE_DIR CACHE_MIB].  CTX 0: automatic.
+// The server of Glimmer on the fake engine: PORT CTX [CACHE_DIR CACHE_MIB].  CTX 0: automatic, -N: automatic, N at most.
 // SIGUSR1: the engine stays busy with the request it has, until SIGUSR2.
 #include "../ds4_glimmer_server.h"
 #include "glimmer_vocab.h"
@@ -27,6 +27,6 @@ int main(int n, char **a) {
 #ifdef _WIN32
     pthread_t th; if (getenv("DS4_TEST_CONTROL")) pthread_create(&th, NULL, control, getenv("DS4_TEST_CONTROL"));
 #endif
-    const glm_server_opts o = {.model = path, .vision = "fake", .host = "127.0.0.1", .port = atoi(a[1]), .ctx = atoi(a[2]), .margin = GLM_MARGIN, .stop = &stop, .cache = n > 4 ? a[3] : NULL, .cache_mib = n > 4 ? atol(a[4]) : 0};
+    const glm_server_opts o = {.model = path, .vision = "fake", .host = "127.0.0.1", .port = atoi(a[1]), .ctx = atoi(a[2]) > 0 ? atoi(a[2]) : 0, .ctx_most = atoi(a[2]) < 0 ? -atoi(a[2]) : 0, .margin = GLM_MARGIN, .stop = &stop, .cache = n > 4 ? a[3] : NULL, .cache_mib = n > 4 ? atol(a[4]) : 0};
     const int r = glm_serve(&o); remove(path); return r;
 }

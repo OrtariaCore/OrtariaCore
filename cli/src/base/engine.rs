@@ -86,7 +86,8 @@ pub fn ask(stop: &Stop, launch: &Path, pc: &Pc, c: &Catalog, v: &Variant) -> Res
     for l in a.out.lines() {
         match l.split_whitespace().collect::<Vec<_>>()[..] {
             [_, n] if next => {
-                p.context = n.parse().unwrap_or(0);
+                // "auto:N": N, or less if the memory has moved once the model is loaded.
+                p.context = n.strip_prefix("auto:").unwrap_or(n).parse().unwrap_or(0);
                 next = false;
             }
             ["arg", "-c"] => next = true,

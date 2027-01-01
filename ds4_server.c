@@ -15983,6 +15983,7 @@ typedef struct {
     int ctx_size;
     bool ctx_given;
     bool ctx_auto;              /* Muse Glimmer only */
+    int ctx_most;               /* -c auto:N, 0: no limit */
     int vram_margin_mb;         /* Muse Glimmer only, -1: not given */
     int default_tokens;
     const char *chdir_path;
@@ -16224,7 +16225,8 @@ static server_config parse_options(int argc, char **argv) {
             c.engine.dspark_exact_sampling = true;
         } else if (!strcmp(arg, "-c") || !strcmp(arg, "--ctx")) {
             const char *value = need_arg(&i, argc, argv, arg);
-            c.ctx_auto = !strcmp(value, "auto");
+            c.ctx_auto = !strncmp(value, "auto", 4) && (!value[4] || value[4] == ':');
+            c.ctx_most = c.ctx_auto && value[4] ? parse_int_arg(value + 5, arg) : 0;
             if (!c.ctx_auto) c.ctx_size = parse_int_arg(value, arg);
             c.ctx_given = true;
         } else if (!strcmp(arg, "--vram-margin-mb")) {
@@ -16442,7 +16444,7 @@ int main(int argc, char **argv) {
         }
         const glm_server_opts glm = {
             .model = cfg.engine.model_path, .draft = cfg.engine.mtp_path, .vision = cfg.engine.vision_path, .host = cfg.host, .name = cfg.model_name, .cache = cfg.kv_disk_dir, .port = cfg.port,
-            .ctx = cfg.ctx_auto ? 0 : cfg.ctx_given ? cfg.ctx_size : GLM_CTX_MAX, .margin = cfg.vram_margin_mb < 0 ? GLM_MARGIN : cfg.vram_margin_mb, .max_tokens = cfg.default_tokens, .cache_mib = cfg.kv_disk_space_mb ? (long)cfg.kv_disk_space_mb : 32768, .cors = cfg.enable_cors, .stop = &g_stop_requested,
+            .ctx = cfg.ctx_auto ? 0 : cfg.ctx_given ? cfg.ctx_size : GLM_CTX_MAX, .ctx_most = cfg.ctx_most, .margin = cfg.vram_margin_mb < 0 ? GLM_MARGIN : cfg.vram_margin_mb, .max_tokens = cfg.default_tokens, .cache_mib = cfg.kv_disk_space_mb ? (long)cfg.kv_disk_space_mb : 32768, .cors = cfg.enable_cors, .stop = &g_stop_requested,
         };
         return glm_serve(&glm);
     }

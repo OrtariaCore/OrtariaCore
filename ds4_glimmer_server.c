@@ -44,7 +44,7 @@ typedef struct {
     pthread_mutex_t lock;                                          // engine and hist
     int *hist, nhist, low;                                         // tokens in the cache, lowest position the rings of the local layers hold
     int asked; double last;                                        // tokens of the last prompt, end of the last request
-    struct glm_seen *seen;                                         // finds passages of hist again, or null
+    struct glm_seen *seen; struct glm_copy *copy;                  // find passages of hist again, or null
     glk *kept;                                                     // conversations on disk, or null
     picture pics[GLT_MAX_IMAGES]; int npics;                       // images among them, px unused
     pthread_mutex_t decode;                                        // one image is decoded at a time: up to 200 MB
@@ -529,11 +529,11 @@ static void chat(request *q, glj *j) {
     writes(s, done, n, patience);
     int t = gpu_ok ? glm_gen_start_guided(&g, s->eng, tok, n, done, &r.smp, guide) : -1;
     gpu_ok = t != -1;
-    const double t1 = ms(); int out[GLM_BLOCK], k = 1, at = n;
+    const double t1 = ms(); int out[GLM_LINE], k = 1, at = n;
     const char *reason = "length", *cut = NULL;                     // cut: why this reply alone could not go on
     if (t == -2) { remember(s, tok, n, pics, np); cut = "out of memory"; }
     else if (gpu_ok) {
-        remember(s, tok, n, pics, np); out[0] = t; g.seen = s->seen;
+        remember(s, tok, n, pics, np); out[0] = t; g.seen = s->seen; g.copy = s->copy;
         save(s, tok, n, pics, np, n - GLM_RING + 512, false);       // 512: the reply can start before the rings are copied
         if (r.stream) {
             glt_buf b = {0};
@@ -564,7 +564,8 @@ static void chat(request *q, glj *j) {
     const bool limit = gpu_ok && guide && glg_gave_up(guide); if (limit) cut = glg_gave_up(guide);
 
     const double rate = made > 1 ? (made - 1)*1e3/(t2 - t1) : 0;
-    char with[64] = "", held[48] = ""; if (guide && gpu_ok) snprintf(held, sizeof held, ", constrained, %ld rows read", g.reads);
+    char with[64] = "", held[80] = "", line[64] = ""; if (guide && gpu_ok) snprintf(held, sizeof held, ", constrained, %ld rows read", g.reads);
+    if (s->copy && gpu_ok) { snprintf(line, sizeof line, ",\"copied_passes\":%ld,\"copied_tokens\":%ld", g.lines, g.copied); if (g.lines) snprintf(held, sizeof held, ", %ld of them copied %ld", g.lines, g.copied); }
     if (np) snprintf(with, sizeof with, ", %d image%s, %.0f ms to encode", np, np > 1 ? "s" : "", seen);
     say("prompt %d (%d kept%s) in %.0f ms, wrote %d at %.1f tok/s, %ld passes%s%s%s%s", n, keep, with, t1 - t0, made, rate, gpu_ok ? g.passes : 0L, held, o.alive ? "" : ", client gone", !gpu_ok ? ", GPU ERROR" : cut ? ", stopped: " : "", gpu_ok && cut ? cut : "");
     if (gpu_ok && !eot && !o.stopped) {                             // cut by the length: what is held goes out
@@ -573,7 +574,7 @@ static void chat(request *q, glj *j) {
     }
     glt_buf u = {0}, b = {0};
     glt_printf(&u, "\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,\"prompt_tokens_details\":{\"cached_tokens\":%d},\"completion_tokens_details\":{\"reasoning_tokens\":%d}},"
-        "\"timings\":{\"prompt_ms\":%.2f,\"predicted_ms\":%.2f,\"predicted_per_second\":%.2f,\"passes\":%ld}", n, made, n + made, keep, o.n_reasoning, t1 - t0, t2 - t1, rate, gpu_ok ? g.passes : 0L);
+        "\"timings\":{\"prompt_ms\":%.2f,\"predicted_ms\":%.2f,\"predicted_per_second\":%.2f,\"passes\":%ld%s}", n, made, n + made, keep, o.n_reasoning, t1 - t0, t2 - t1, rate, gpu_ok ? g.passes : 0L, line);
     if (!gpu_ok) refuse(q, 500, "the GPU engine failed");
     else if (cut) refuse(q, limit ? 400 : 503, cut); else if (r.stream) {
         flush_pass(&o);
@@ -708,6 +709,24 @@ static void *serve_one(void *arg) {
 }
 static void *prepare(void *v) { glg_prepare(v); return NULL; }
 
+static bool turned_on(const char *name, bool otherwise) { const char *v = getenv(name); return v && *v ? !strcmp(v, "1") : otherwise; }
+#ifdef _WIN32
+enum { MOVES = 1 };                                                // the free memory of the card moves, and what no longer fits goes to the RAM without an error
+#else
+enum { MOVES = 0 };
+#endif
+// Once loaded and used: is the margin still there?  An automatic context gets shorter, one that was asked for is only spoken of.
+// The context, or -1 when it has been said why there is none.
+static int look_again(server *s, int ctx, const char *vision) {
+    const glm_server_opts *const o = &s->o; const size_t margin = (size_t)o->margin << 20; size_t left = 0; char err[256] = "";
+    const int got = glm_fit(s->eng, vision, o->ctx ? 0 : margin, &left, err, sizeof err);
+    if (got < 0) { say("%s: no context fits.  Close what uses the card, or take a smaller version of the model", err); return -1; }
+    if (got < ctx) say("WARNING: once loaded, less than the margin of %d MiB was left on the card: the context goes from %d to %d tokens, %zu MiB left now", o->margin, ctx, got, left >> 20);
+    else if (o->ctx && left < margin) say("WARNING: %zu MiB left on the card with the context asked for, %d tokens, and %d of margin advised: %s.  Lower -c, or take -c auto", left >> 20, ctx, o->margin, MOVES ? "what other programs take now goes to the RAM, and replies become slow" : "what other programs take may not fit");
+    else say("%zu MiB left on the card once loaded with %d tokens, %d of margin wanted", left >> 20, got, o->margin);
+    return got;
+}
+
 int glm_serve(const glm_server_opts *opt) {
     static server s; char err[256] = "", port[16];                  // static: connection threads may outlive this call
     s.o = *opt; if (!s.o.name) s.o.name = "muse-glimmer";
@@ -717,6 +736,7 @@ int glm_serve(const glm_server_opts *opt) {
     pthread_mutex_init(&s.lock, NULL); pthread_mutex_init(&s.decode, NULL); pthread_mutex_init(&s.gate, NULL); pthread_cond_init(&s.turn, NULL);
     if (!(s.file = glf_open(opt->model, err, sizeof err)) || !(s.vocab = glt_vocab_load(s.file, err, sizeof err))) { say("%s", err); return 1; }
     if (opt->ctx && (opt->ctx < 512 || opt->ctx > GLM_CTX_MAX)) { say("the context (-c) goes from 512 to %d tokens", GLM_CTX_MAX); return 1; }
+    if (!opt->ctx && opt->ctx_most && (opt->ctx_most < 512 || opt->ctx_most > GLM_CTX_MAX)) { say("the limit of an automatic context (-c auto:N) goes from 512 to %d tokens", GLM_CTX_MAX); return 1; }
     if (!opt->draft) say("no draft model (--mtp-model): one token per pass");
     snprintf(port, sizeof port, "%d", opt->port);
     struct addrinfo hint = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_flags = AI_PASSIVE}, *ai = NULL; int ls = -1;
@@ -731,16 +751,21 @@ int glm_serve(const glm_server_opts *opt) {
     if (ls < 0) { say("cannot listen on %s:%s: %s", opt->host, port, strerror(errno)); return 1; }
     const double t0 = ms(); pthread_t th0;
     if (!pthread_create(&th0, NULL, prepare, s.vocab)) pthread_detach(th0);        // the first constrained request will not wait
-    size_t need = 0, left = 0; const int ctx = glm_room(opt->model, opt->draft, opt->vision, opt->ctx, opt->ctx ? 0 : (size_t)opt->margin << 20, &need, &left, err, sizeof err);
+    const bool again = turned_on("DS4_GLIMMER_VRAM_RECHECK", MOVES), copy = opt->draft && turned_on("DS4_GLIMMER_COPY", false);      // see docs/SPECULATIVE_DECODING.md
+    const bool lines = glm_setup(copy, again && !opt->ctx) && copy; if (copy && !lines) say("DS4_GLIMMER_COPY: not on a Radeon, left out");
+    size_t need = 0, left = 0; int ctx = glm_room(opt->model, opt->draft, opt->vision, opt->ctx, opt->ctx_most, opt->ctx ? 0 : (size_t)opt->margin << 20, &need, &left, err, sizeof err);
     if (ctx < 0) { say(opt->ctx ? "%s (if the card is short of memory, lower -c)" : "%s: no context fits", err); close(ls); return 1; }
-    if (!opt->ctx) say("context %d: the largest that fits, %zu MiB of the %zu free, %d of margin", ctx, need >> 20, left >> 20, opt->margin);
-    s.o.ctx = ctx;
+    if (!opt->ctx) say("context %d: %s, %zu MiB of the %zu free, %d of margin", ctx, ctx == opt->ctx_most ? "the one wanted fits" : "the largest that fits", need >> 20, left >> 20, opt->margin);
     if (!(s.eng = glm_open(opt->model, opt->draft, ctx, err, sizeof err))) { say("%s (context %d; if the card is short of memory, lower -c)", err, ctx); close(ls); return 1; }
+    if (again && !opt->ctx && (ctx = look_again(&s, ctx, opt->vision)) < 0) { glm_close(s.eng); close(ls); return 1; }
     if (opt->vision && glm_open_vision(s.eng, opt->vision, err, sizeof err)) { say("%s (context %d; if the card is short of memory, lower -c)", err, ctx); glm_close(s.eng); close(ls); return 1; }
+    if (again && (opt->ctx || opt->vision) && (ctx = look_again(&s, ctx, NULL)) < 0) { glm_close(s.eng); close(ls); return 1; }
+    s.o.ctx = ctx;
     s.hist = calloc((size_t)ctx, sizeof(int));
     if (!s.hist) { say("out of memory"); close(ls); return 1; }
     const char *lookup = getenv("DS4_GLIMMER_LOOKUP");              // 1: proposals from the text itself, see glm_seen_new
     if (opt->draft && lookup && !strcmp(lookup, "1")) s.seen = glm_seen_new(s.hist);
+    if (lines) { s.copy = glm_copy_new(s.hist, ctx); say("DS4_GLIMMER_COPY: a passage that comes back is checked %d tokens at a time", GLM_LINE); }
     if (opt->cache && !(s.kept = glk_open(opt->cache, opt->cache_mib, s.eng, ctx, say, err, sizeof err))) say("conversations are not kept on disk: %s", err);
     say("ready in %.1f s, %.0f MiB of GPU memory, context %d, listening on http://%s:%s", (ms() - t0)/1e3, (double)glm_vram(s.eng)/1048576, ctx, opt->host, port);
     while (!stopping(&s)) {

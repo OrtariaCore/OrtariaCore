@@ -167,7 +167,8 @@ static void print_model_runtime(FILE *fp, const help_colors *c,
     }
     if (tool == DS4_HELP_SERVER) {
         opt(fp, c, "-c auto", "Muse Glimmer only: the largest context that the free GPU memory holds, 1048576 down to 32768.");
-        opt(fp, c, "--vram-margin-mb N", "Muse Glimmer only: MiB that -c auto leaves free. Default: 256, a supposed value");
+        opt(fp, c, "-c auto:N", "Muse Glimmer only: the same, N tokens at most.");
+        opt(fp, c, "--vram-margin-mb N", "Muse Glimmer only: MiB that -c auto leaves free, on Windows also once the model is loaded. Default: 256, a supposed value");
         opt(fp, c, "-n, --tokens N", "Default max output tokens when clients omit a limit.");
     }
     opt(fp, c, "-t, --threads N", "CPU helper threads for host-side/reference work.");

@@ -21,7 +21,7 @@
  *   files=26 in ORTARIA_SIMULATE        the files are not there yet, the model will take 26 GiB: only says, with --print, if it would do
  *   with --print, a refusal for lack of memory also writes "need vram|vram_total|ram NEEDED LEFT", in MiB
  * On Windows the differences are: the reserve; Glimmer keeps the version of the size of the card and takes a shorter context (-c auto) when
- * the screen leaves less than it needs; MEMCAP goes to the server as DS4_WIN_RAM_CAP_MIB, there being no control group.
+ * the screen leaves less than it needs, and as auto:N otherwise, so that the server looks at the card again once the model is loaded; MEMCAP goes to the server as DS4_WIN_RAM_CAP_MIB, there being no control group.
  * On Linux this program serves the tests: the scripts are what to use there, and it does not look for a Radeon.
  *
  * NEVER TRIED: Windows itself (only wine), nvidia-smi.exe, and all of the search for a Radeon by the HIP library of its driver.
@@ -360,7 +360,7 @@ static int glimmer(const facts *f, plan *p, const char *bin, const char *model, 
     size_t w = 3;
     const char *forced = value(e, "GLIMMER_SIZE");
     const int fit = f->windows || value(e, "ORTARIA_FIT");                   /* the screen may be on the card */
-    const num spare = f->windows || f->reserve >= 256 ? 0 : 256 - f->reserve;                    /* what -c auto leaves, when no reserve holds it already */
+    const num spare = f->reserve >= 256 ? 0 : 256 - f->reserve;                    /* what -c auto leaves, when no reserve holds it already */
     if (forced) {
         for (w = 0; w < 3 && atoll(forced) != glimmers[w].size; ++w) { }
         if (w == 3) return no(p, T("GLIMMER_SIZE : 24, 16 ou 12.", "GLIMMER_SIZE: 24, 16 or 12."));
@@ -384,6 +384,10 @@ static int glimmer(const facts *f, plan *p, const char *bin, const char *model, 
         if (!margin) margin = text("%lld", f->reserve > 256 ? f->reserve : 256);
         say(p, T("Il faudrait %lld Mio pour un contexte de %s : le serveur prendra le plus grand qui tient, en laissant %s Mio.", "%lld MiB would be needed for a context of %s: the server will take the largest that fits, leaving %s MiB."), glimmers[w].full, glimmers[w].ctx, margin);
     }
+    if (!ctx && f->windows) {                                                  /* ours, not one that was asked for: the server may shorten it when the memory has moved once loaded */
+        ctx = text("auto:%s", glimmers[w].ctx);
+        if (!margin) margin = text("%lld", f->reserve > 256 ? f->reserve : 256);
+    }
     if (!ctx) ctx = glimmers[w].ctx;
     if (!model) model = value(e, "MODEL");
     if (!model) model = in(dir, glimmers[w].file);
@@ -398,7 +402,7 @@ static int glimmer(const facts *f, plan *p, const char *bin, const char *model, 
     const char *keep = value(e, "KEEP");
     if (!keep) keep = f->windows ? value(e, "LOCALAPPDATA") ? in(value(e, "LOCALAPPDATA"), "ds4") : "off" : in(or_else(e, "HOME", ""), ".cache" SEP "ds4");
     if (strcmp(keep, "off")) args(p, "--kv-disk-dir", keep, "--kv-disk-space-mb", or_else(e, "KEEP_MB", "32768"), (char *)NULL);
-    say(p, T("Muse Glimmer : %lld Mio libres sur %lld, version %lld Go, contexte %s.", "Muse Glimmer: %lld MiB free out of %lld, %lld GB version, context %s."), f->free, f->total, glimmers[w].size, !strcmp(ctx, "auto") ? T("au plus grand", "the largest that fits") : ctx);
+    say(p, T("Muse Glimmer : %lld Mio libres sur %lld, version %lld Go, contexte %s.", "Muse Glimmer: %lld MiB free out of %lld, %lld GB version, context %s."), f->free, f->total, glimmers[w].size, !strcmp(ctx, "auto") ? T("au plus grand", "the largest that fits") : !strncmp(ctx, "auto:", 5) ? ctx + 5 : ctx);
     return 1;
 }
 

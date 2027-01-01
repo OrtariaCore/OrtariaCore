@@ -42,6 +42,7 @@ PROGRAMS = {
     'test_deepseek4_vision_image': (['tests/test_deepseek4_vision_image.c', 'ds4_image.c'], [], [[]], 60),
     'test_qwen4_suffix': (['tests/test_qwen4_suffix.c'], [], [[]], 60),
     'test_glimmer_split': (['tests/test_glimmer_split.cpp'], [], [[]], 60),
+    'test_glimmer_copy': (['tests/test_glimmer_copy.c'] + SMALL, GNU, [[]], 300),
     'test_glimmer_sample': (['tests/test_glimmer_sample.c'] + FAKE + SMALL, GNU, [[]], 300),
     'test_glimmer_guide': (['tests/test_glimmer_guide.c'] + FAKE + SMALL, GNU, [[]], 300),
     'test_glimmer_store': (['tests/test_glimmer_store.c'] + FAKE, GNU, [[]], 300),
@@ -68,7 +69,7 @@ def main():
     a = a.parse_args()
     out = os.path.abspath(a.out) if a.out else tempfile.mkdtemp(prefix='ds4-windows-')
     os.makedirs(out, exist_ok=True)
-    env = dict(os.environ, LC_ALL='C.UTF-8', WINEDEBUG='-all', WINEPREFIX=os.environ.get('WINEPREFIX', os.path.join(out, 'wine')))
+    env = dict(os.environ, LC_ALL='C.UTF-8', GLIMMER_TEST_WINDOWS='1', WINEDEBUG='-all', WINEPREFIX=os.environ.get('WINEPREFIX', os.path.join(out, 'wine')))
     only = [x for x in a.only.split(',') if x]
     programs = {k: v for k, v in PROGRAMS.items() if not only or k in only}
     failed = []

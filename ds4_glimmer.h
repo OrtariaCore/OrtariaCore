@@ -27,8 +27,9 @@ int glf_read(const glf_file *f, const uint8_t *data, void *dst, size_t n);
 
 // ---- GPU engine ------------------------------------------------------------------------------
 #ifndef GLM_ROWS
-#define GLM_ROWS   24          // rows of a pass, GL_ROWS of the GPU side
+#define GLM_ROWS   24          // rows of a pass, GL_TREE of the GPU side
 #endif
+#define GLM_LINE   32          // rows of a pass over one line of tokens copied from the text, where glm_setup allows it
 #define GLM_BLOCK  16          // positions of a draft block
 #define GLM_VOCAB  202048
 #define GLM_CAND   252
@@ -40,21 +41,29 @@ typedef struct { int id[16]; float s[16][16]; } glm_lattice;      // s[predecess
 typedef struct glm_engine glm_engine;
 glm_engine *glm_open(const char *target, const char *draft, int ctx, char *err, size_t nerr);
 // Before minutes of reading: whether the memory that is free now holds the model, ctx tokens of context, and the draft and the
-// image encoder if they are given.  ctx 0: the largest of GLM_ROOM_MAX, half of it, .. GLM_ROOM_MIN that also leaves margin bytes.
+// image encoder if they are given.  ctx 0: the largest of most (0: GLM_ROOM_MAX), half of it, .. GLM_ROOM_MIN that also leaves margin bytes.
 // Returns the context, or -1 with the figures in err.  needed, left: bytes for the last context looked at, and free.
 #define GLM_ROOM_MAX 1048576
 #define GLM_ROOM_MIN 32768
-int  glm_room(const char *target, const char *draft, const char *vision, int ctx, size_t margin, size_t *needed, size_t *left, char *err, size_t nerr);
+int  glm_room(const char *target, const char *draft, const char *vision, int ctx, int most, size_t margin, size_t *needed, size_t *left, char *err, size_t nerr);
 void glm_close(glm_engine *e);
+// Before glm_room and glm_open.  line: passes of GLM_LINE rows, for glm_gen.copy; what they take is counted.  fit: glm_open does not
+// look at what is left, the caller does with glm_fit.  Returns whether the card side has such passes: none on a Radeon.
+int  glm_setup(int line, int fit);
+// What is free once the engine is open, in *left.  Less than margin bytes: shorter caches take the place of these, GLM_ROOM_MIN tokens
+// at least.  vision: an encoder still to be opened, whose memory is set aside.  Returns the context, or -1 with the figures in err.
+// Nothing of a conversation is kept.
+int  glm_fit(glm_engine *e, const char *vision, size_t margin, size_t *left, char *err, size_t nerr);
 // Appends n tokens at position pos.  all_logits: the logits of every row stay readable (n <= GLM_ROWS).
 int  glm_prefill(glm_engine *e, const int *tok, int n, int pos);
 // One pass over a tree of n <= GLM_ROWS rows on top of pos0 committed positions.  The accepted rows of the
-// previous pass (acc, n_acc) are committed first, at pos0 - n_acc.
+// previous pass (acc, n_acc) are committed first, at pos0 - n_acc.  n > GLM_ROWS: a line of GLM_LINE rows, after glm_setup.
 int  glm_pass(glm_engine *e, const int *tok, const int *depth, const uint32_t *anc, int n, int pos0, const int *acc, int n_acc);
 const glm_cand *glm_cands(const glm_engine *e);
 // Injects the accepted rows of the last pass into the draft, then drafts 15 positions after the anchor at pos.
 int  glm_has_draft(const glm_engine *e);                      // without one, a pass writes one token
 int  glm_draft(glm_engine *e, int anchor, int pos, const int *acc, int n_acc);
+int  glm_feed(glm_engine *e, int pos, const int *acc, int n_acc);       // injects them without drafting: up to GLM_LINE
 const glm_lattice *glm_lattices(const glm_engine *e);           // [16], entry 0 unused
 int  glm_logits(glm_engine *e, int row, float *out);            // raw logits of a row of the last pass
 size_t glm_vram(const glm_engine *e);
@@ -111,6 +120,10 @@ int  glm_sample(const glm_cand *c, const glm_sampling *s, uint64_t step);   // s
 // place in the tree rounds a row otherwise, so the text at temperature 0 can be another one.
 struct glm_seen *glm_seen_new(const int *text);
 void glm_seen_free(struct glm_seen *s);
+// A whole passage that comes back: its next GLM_LINE - 1 tokens make a line, without the draft, in the passes of glm_setup(1, ..).
+// text: as above; ctx: of the engine.  Not for a reply with a guide.  Off unless DS4_GLIMMER_COPY=1, see docs/SPECULATIVE_DECODING.md.
+struct glm_copy *glm_copy_new(const int *text, int ctx);
+void glm_copy_free(struct glm_copy *c);
 void glm_tree_follow(glm_tree *t, const int *path, int n, float first, float next);     // first, next: the chance of path[0], then of each token after a right one
 
 typedef struct {
@@ -118,17 +131,18 @@ typedef struct {
     glm_sampling smp;
     uint64_t step;                      // draws made
     int anchor, pos;                    // next token to feed, committed positions (acc included)
-    int acc[GLM_BLOCK], n_acc;           // rows of the last pass that the engine still has to commit
+    int acc[GLM_LINE], n_acc;            // rows of the last pass that the engine still has to commit
     glm_pace pace;
     struct glm_seen *seen;              // set after the start: proposals from the text itself, or null
+    struct glm_copy *copy; int need;    // set after the start: whole passages from the text, or null; length of the match asked for
     struct glg *guide; int state;       // constraint and its state after the anchor, or null
-    long passes, accepted, reads;       // reads: rows whose logits a constraint had to read
+    long passes, accepted, reads, lines, copied;   // lines: passes over a copied passage, copied: the tokens they gave; reads: rows whose logits a constraint had to read
     double ms_draft, ms_tree, ms_pass, ms_walk;
 } glm_gen;
 int glm_gen_start(glm_gen *g, glm_engine *e, const int *tok, int n, int keep, const glm_sampling *s);  // first token; -1: the card failed, -2: only this reply did; keep: positions already in the cache
 // With a guide the forbidden tokens leave before top_k and top_p, and the law of the others is the model's.
 int glm_gen_start_guided(glm_gen *g, glm_engine *e, const int *tok, int n, int keep, const glm_sampling *s, struct glg *guide);
-int glm_gen_step(glm_gen *g, int out[GLM_BLOCK], int (*is_end)(int));                                     // tokens of one pass, or -1 or -2
+int glm_gen_step(glm_gen *g, int out[GLM_LINE], int (*is_end)(int));                                     // tokens of one pass, or -1 or -2
 
 #ifdef __cplusplus
 }

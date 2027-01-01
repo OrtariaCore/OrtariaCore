@@ -333,6 +333,17 @@ supposed value: it was not measured on a card that also runs a desktop. When 32,
 not fit, the server says how much is needed and how much is free, and stops. A
 conversation longer than the context is refused with an error, never cut; one kept on
 disk stays there and is picked up again once the context is large enough.
+`-c auto:N` does the same with `N` tokens at most.
+
+On Windows the free memory of the card moves while a model loads, and what no longer
+fits goes to the RAM without an error: everything then runs, slowly. So the server looks
+again once the model is loaded and every kernel has run. When less than the margin is left,
+an automatic context is made shorter, by the same steps, and the server says from what
+to what; when 32,768 tokens do not leave the margin either, it gives the figures and
+stops. A context you asked for (`-c N`) is never changed: the server only warns. The
+launcher for Windows passes `-c auto:N` when it picks the context itself.
+`DS4_GLIMMER_VRAM_RECHECK=1` does the same on Linux, `0` turns it off. This was tried on
+Linux with another program taking the memory, not on Windows with a real card.
 
 Reading slows down as the context fills, and so does writing. On an RTX 3090, one
 document of 101,863 tokens took 38 seconds to read, then prose came at 79 tokens/s.

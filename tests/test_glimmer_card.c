@@ -3,6 +3,8 @@
 //   memory  nothing more is taken once the engine is open; too little room, or unknown, is said by then
 //   room    the memory told before the reading, with and without draft and images; the context chosen for what is free
 //   setup   a kernel that the card refuses is named
+//   lines   a pass of GLM_LINE rows gives the logits of one of GLM_ROWS, bit for bit, and what moves them: another cut, another place
+//   fit     memory taken by others once the engine is open: a shorter context, or a refusal with the figures
 //   print   the fingerprint of the weights does not depend on what else the card does
 #include "../ds4_glimmer.h"
 #include <cuda_runtime_api.h>
@@ -57,7 +59,7 @@ static int refuse = -1;                                        // kernels that t
 cudaError_t __real_cudaFuncSetAttribute(const void *, enum cudaFuncAttribute, int);
 cudaError_t __wrap_cudaFuncSetAttribute(const void *f, enum cudaFuncAttribute a, int v) { return refuse == 0 ? cudaErrorInvalidValue : (refuse -= refuse > 0, __real_cudaFuncSetAttribute(f, a, v)); }
 static void setup(char **v) {
-    const struct { int n; const char *name; } k[] = {{0, "gl_long_attn"}, {3, "gl_share<GL_CG, false>"}, {17, "gl_read<false, true>"}};
+    const struct { int n; const char *name; } k[] = {{0, "gl_long_attn"}, {3, "gl_share<GL_TCG, false>"}, {17, "gl_read<false, true>"}};
     for (int i = 0; i < 3; i++) {
         char err[256] = "", want[64]; snprintf(want, sizeof want, "cannot run the kernel %s (", k[i].name);
         refuse = k[i].n; glm_engine *e = glm_open(v[1], v[2], CTX, err, sizeof err); refuse = -1;
@@ -109,22 +111,80 @@ static void room(int c, char **v) {
     const size_t MIB = 1 << 20, margin = 256*MIB; char err[256] = ""; size_t need = 0, is = 0;
     for (int t = 0; t < 4; t++) {
         const char *d = t & 1 ? NULL : v[2], *i = t & 2 ? NULL : c > 3 ? v[3] : NULL; if (c < 4 && t < 2) continue;
-        const int r = glm_room(v[1], d, i, CTX, 0, &need, &is, err, sizeof err); if (r != CTX) { CHECK(false, "%s", err); return; }
+        const int r = glm_room(v[1], d, i, CTX, 0, 0, &need, &is, err, sizeof err); if (r != CTX) { CHECK(false, "%s", err); return; }
         glm_engine *e = glm_open(v[1], d, CTX, err, sizeof err); if (!e || (i && glm_open_vision(e, i, err, sizeof err))) { CHECK(false, "%s", err); return; }
         const long over = (long)(need - (is - left()))/(long)MIB; glm_close(e);
         CHECK(over >= 16 && over < 48, "%s, %s: %zu MiB told, %ld more than taken (16 kept free)", d ? "draft" : "no draft", i ? "images" : "no images", need/MIB, over);
     }
     const char *i = c > 3 ? v[3] : NULL; int good = 0, down = 0, sizes = 0; const size_t all = left();
     for (int x = GLM_ROOM_MAX; x >= GLM_ROOM_MIN; x /= 2) {
-        const int fits = glm_room(v[1], v[2], i, x, 0, &need, &is, err, sizeof err) == x; const size_t n = need;
+        const int fits = glm_room(v[1], v[2], i, x, 0, 0, &need, &is, err, sizeof err) == x; const size_t n = need;
         if (!fits || n + margin + 4*MIB > all) continue;
         sizes++;
-        void *b = ballast(n + margin + 2*MIB); good += glm_room(v[1], v[2], i, 0, margin, &need, &is, err, sizeof err) == x && need == n; cudaFree(b);
-        b = ballast(n + margin - 4*MIB); const int r = glm_room(v[1], v[2], i, 0, margin, &need, &is, err, sizeof err); cudaFree(b);
+        void *b = ballast(n + margin + 2*MIB); good += glm_room(v[1], v[2], i, 0, 0, margin, &need, &is, err, sizeof err) == x && need == n; cudaFree(b);
+        b = ballast(n + margin - 4*MIB); const int r = glm_room(v[1], v[2], i, 0, 0, margin, &need, &is, err, sizeof err); cudaFree(b);
         down += r == (x > GLM_ROOM_MIN ? x/2 : -1);
     }
     CHECK(sizes && good == sizes && down == sizes, "context for the free memory: %d of %d with room for it, %d of %d just short of it", good, sizes, down, sizes);
     CHECK(strstr(err, "32768 tokens") && strstr(err, "MiB needed and 256 of margin"), "too little for the smallest: %s", err);
+}
+// Rows of two passes: how many logits are not the same bits, the largest difference, and how many rows have another best token.
+static void differ(const float *a, const float *b, int rows, const char *what, bool must) {
+    long n = 0; int top = 0; double most = 0;
+    for (int r = 0; r < rows; r++) {
+        int x = 0, y = 0; const float *p = a + (size_t)r*GLM_VOCAB, *q = b + (size_t)r*GLM_VOCAB;
+        for (int i = 0; i < GLM_VOCAB; i++) { n += memcmp(p + i, q + i, 4) != 0; const double d = p[i] > q[i] ? p[i] - q[i] : q[i] - p[i]; if (d > most) most = d; if (p[i] > p[x]) x = i; if (q[i] > q[y]) y = i; }
+        top += x != y;
+    }
+    if (must) CHECK(!n, "%s: %ld logits of %ld differ, by %.4g at most", what, n, (long)rows*GLM_VOCAB, most);
+    else printf("     %s: %ld logits of %ld differ, by %.4g at most, %d rows of %d have another best token\n", what, n, (long)rows*GLM_VOCAB, most, top, rows);
+}
+static void rows_of(glm_engine *e, float *out, int n) { for (int r = 0; r < n; r++) if (glm_logits(e, r, out + (size_t)r*GLM_VOCAB)) exit(1); }
+static void lines(char **v) {
+    char err[256] = ""; if (!glm_setup(1, 0)) { puts("     no lines on this card"); return; }
+    glm_engine *e = glm_open(v[1], v[2], CTX, err, sizeof err); glm_setup(0, 0); if (!e) { CHECK(false, "%s", err); return; }
+    float *a = malloc(sizeof(float)*GLM_LINE*GLM_VOCAB), *b = malloc(sizeof(float)*GLM_LINE*GLM_VOCAB);
+    int depth[GLM_LINE], acc[GLM_LINE]; uint32_t anc[GLM_LINE]; for (int i = 0; i < GLM_LINE; i++) { depth[i] = acc[i] = i; anc[i] = (2u << i) - 1; }
+    for (int t = 0; t < 2; t++) {
+        const int p = t ? GLM_FAR + 1000 : 2000; char what[96];
+        #define WHAT(s) (snprintf(what, sizeof what, "at %d, %s", p, s), what)
+        reads(e, 0, 0, p);
+        if (glm_pass(e, doc[0] + p, depth, anc, GLM_ROWS, p, NULL, 0)) exit(1);
+        rows_of(e, a, GLM_ROWS);
+        if (glm_pass(e, doc[0] + p, depth, anc, GLM_ROWS, p, NULL, 0)) exit(1);
+        rows_of(e, b, GLM_ROWS); differ(a, b, GLM_ROWS, WHAT("the same pass twice"), true);
+        if (glm_pass(e, doc[0] + p, depth, anc, GLM_LINE, p, NULL, 0)) exit(1);
+        rows_of(e, b, GLM_ROWS); differ(a, b, GLM_ROWS, WHAT("a line of 24 rows and one of 32"), true);
+        int tok[GLM_ROWS], d[GLM_ROWS]; uint32_t an[GLM_ROWS];            // the same words, one row further: another guess sits in row 1
+        for (int i = 0; i < GLM_ROWS; i++) { const int j = i > 1 ? i - 1 : i; tok[i] = i == 1 ? doc[1][0] : doc[0][p + j]; d[i] = j; an[i] = i == 1 ? 3u : i ? (((2u << i) - 1) & ~2u) : 1u; }
+        if (glm_pass(e, tok, d, an, GLM_ROWS, p, NULL, 0)) exit(1);
+        rows_of(e, b, GLM_ROWS); differ(a, b, 1, WHAT("row 0 of a tree"), false); differ(a + GLM_VOCAB, b + 2*(size_t)GLM_VOCAB, GLM_ROWS - 2, WHAT("the same words, one row further in a tree"), false);
+        if (glm_pass(e, doc[0] + p, depth, anc, GLM_LINE, p, NULL, 0) || glm_pass(e, doc[0] + p + 8, depth, anc, GLM_ROWS, p + 8, acc, 8)) exit(1);
+        rows_of(e, b, GLM_ROWS); differ(a + 8*(size_t)GLM_VOCAB, b, GLM_ROWS - 8, WHAT("the same words, the pass cut 8 tokens later"), false);
+        glm_lattice x[GLM_BLOCK], y[GLM_BLOCK];                           // the rows of a pass into the draft, with and without a draft after them
+        reads(e, 0, 0, p); if (glm_pass(e, doc[0] + p, depth, anc, GLM_LINE, p, NULL, 0) || glm_draft(e, doc[0][p + 16], p + 16, acc, 16)) exit(1);
+        memcpy(x, glm_lattices(e), sizeof x);
+        reads(e, 0, 0, p); if (glm_pass(e, doc[0] + p, depth, anc, GLM_LINE, p, NULL, 0) || glm_feed(e, p + 16, acc, 16) || glm_draft(e, doc[0][p + 16], p + 16, NULL, 0)) exit(1);
+        memcpy(y, glm_lattices(e), sizeof y);
+        CHECK(!memcmp(x + 1, y + 1, sizeof x - sizeof *x), "%s", WHAT("16 rows given to the draft alone, then its guesses: the same"));
+    }
+    free(a); free(b); glm_close(e);
+}
+static void fit(int c, char **v) {
+    const size_t MIB = 1 << 20; char err[256] = ""; size_t is = 0; const char *const i = c > 3 ? v[3] : NULL;
+    glm_setup(0, 1); glm_engine *e = glm_open(v[1], v[2], CTX, err, sizeof err); glm_setup(0, 0); if (!e) { CHECK(false, "%s", err); return; }
+    size_t was = left(); CHECK(glm_fit(e, NULL, 256*MIB, &is, err, sizeof err) == CTX && left() == was && is == was, "room enough: nothing changes, %zu MiB left", is/MIB);
+    void *b = ballast(200*MIB);                                 // the others take all but 200 MiB
+    int got = glm_fit(e, NULL, 256*MIB, &is, err, sizeof err);
+    CHECK(got == CTX/2 && is >= 256*MIB && left() == is, "200 MiB left for 256: %d tokens, %zu MiB left", got, is/MIB);
+    CHECK(glm_pass(e, doc[0], (int[1]){0}, (uint32_t[1]){1}, 1, CTX/2, NULL, 0) < 0, "no pass past the new context");
+    if (got > 0) { reads(e, 0, 0, got - 64); CHECK(!works(e, 0, false) && !works(e, got - 12144, false) && left() == is, "it reads and writes up to the end, without more memory"); }
+    if (i) {                                                    // the encoder is counted before it is there
+        was = left(); got = glm_fit(e, i, 1, &is, err, sizeof err); const size_t told = is, had = left(); const int r = got > 0 ? glm_open_vision(e, i, err, sizeof err) : -1;
+        CHECK(!r && left() >= told && had - left() > 20*MIB, "images: %d tokens, %zu MiB told once they are open, %zu then%s%s", got, told/MIB, left()/MIB, r ? ": " : "", r ? err : "");
+    }
+    cudaFree(b); b = ballast(20*MIB); got = glm_fit(e, NULL, (size_t)8192*MIB, &is, err, sizeof err);
+    CHECK(got == -1 && strstr(err, "MiB left of"), "nothing helps: %s", got < 0 ? err : "accepted"); cudaFree(b); glm_close(e);
 }
 int main(int c, char **v) {
     if (c < 3) return 2;
@@ -132,6 +192,8 @@ int main(int c, char **v) {
     for (int d = 0; d < 2; d++) for (int i = 0; i < CTX; i++) doc[d][i] = 1000 + rand() % 90000;
     if (want("memory")) memory(c, v);
     if (want("room")) room(c, v);
+    if (want("lines")) lines(v);
+    if (want("fit")) fit(c, v);
     if (want("setup")) setup(v);
     if (!want("rings") && !want("print")) return bad != 0;
     glm_engine *e = glm_open(v[1], v[2], CTX, err, sizeof err);

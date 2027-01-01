@@ -194,7 +194,7 @@ template <int NC> union gl_mixed_mem {
     gl_few8_mem<NC> q4;
     struct { uint32_t lut[GL_LUT3_SMALL]; char w[2][2][2][GL_REC3]; } i3;
 };
-template <int NC = GL_CG>
+template <int NC = GL_TCG>
 static __global__ void __launch_bounds__(64, 4) gl_few_mixed(const gl_mixed a) {
     __shared__ __align__(16) char smem[sizeof(gl_mixed_mem<NC>)];
     gl_mixed_mem<NC> &M = *(gl_mixed_mem<NC> *)smem;
@@ -251,7 +251,7 @@ static __global__ void __launch_bounds__(64, 4) gl_few_mixed(const gl_mixed a) {
 // units, in 3 parts that the next kernel adds, dst[part][col][row]: 156 and 78 blocks, for 82 SMs.
 #define GL_FFN3_NU 26
 struct gl_ffn3_mem { uint32_t lut[GL_LUT3_BIG]; char w[2][8][2][GL_REC3]; };
-template <bool GLU, int NC = GL_CG>
+template <bool GLU, int NC = GL_TCG>
 static __global__ void __launch_bounds__(256, 1) gl_ffn3(const gl_mats a) {
     extern __shared__ __align__(16) char smem[];
     gl_ffn3_mem &M = *(gl_ffn3_mem *)smem;

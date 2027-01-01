@@ -1320,7 +1320,7 @@ ds4_glimmer_cuda.o: ds4_glimmer_cuda.cu ds4_ram_watch.h ds4_linux_memory.h ds4_g
 
 ds4_glimmer.o ds4_glimmer_guide.o ds4_glimmer_image.o ds4_glimmer_text.o ds4_glimmer_server.o ds4_glimmer_store.o: %.o: %.c ds4_glimmer.h ds4_glimmer_store.h ds4_image.h ds4_glimmer_text.h ds4_glimmer_guide.h ds4_glimmer_server.h ds4_glimmer_unicode.inc
 	$(CC) $(filter-out -ffast-math -std=c99,$(CFLAGS)) -std=gnu11 -c -o $@ $<
-ds4_glimmer.o: cuda/qwen4/suffix.h
+ds4_glimmer.o: cuda/qwen4/suffix.h ds4_glimmer_copy.h
 
 # The text side of Glimmer on a fake engine: no model, no GPU.
 GLIMMER_TEST_CC = $(CC) $(filter-out -O3 -ffast-math -std=c99,$(CFLAGS)) -O1 -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -1333,13 +1333,16 @@ tests/test_glimmer_store: tests/test_glimmer_store.c $(GLIMMER_TEST_DEPS)
 	$(GLIMMER_TEST_CC) -o $@ $< tests/glimmer_fake_engine.c $(LDLIBS)
 tests/test_glimmer_sample: tests/test_glimmer_sample.c $(GLIMMER_TEST_DEPS)
 	$(GLIMMER_TEST_CC) -o $@ $< tests/glimmer_fake_engine.c ds4_glimmer.c ds4_glimmer_guide.c ds4_glimmer_text.c $(LDLIBS)
+tests/test_glimmer_copy: tests/test_glimmer_copy.c ds4_glimmer.c ds4_glimmer.h ds4_glimmer_copy.h cuda/qwen4/suffix.h
+	$(GLIMMER_TEST_CC) -o $@ $< ds4_glimmer.c ds4_glimmer_guide.c ds4_glimmer_text.c $(LDLIBS)
 tests/test_glimmer_memory: tests/test_glimmer_memory.c $(GLIMMER_TEST_DEPS)
 	$(CC) $(filter-out -O3 -ffast-math -std=c99,$(CFLAGS)) -O1 -std=gnu11 -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free -o $@ $< tests/glimmer_fake_engine.c ds4_glimmer.c ds4_glimmer_guide.c ds4_glimmer_text.c $(LDLIBS)
 tests/test_glimmer_split: tests/test_glimmer_split.cpp cuda/glimmer/longsplit.cuh
 	$(CXX) -O2 -Wall -Wextra -o $@ $<
 .PHONY: test-glimmer
-test-glimmer: tests/test_glimmer_split tests/test_glimmer_sample tests/test_glimmer_guide tests/test_glimmer_memory tests/test_glimmer_store tests/glimmer_fake_server
+test-glimmer: tests/test_glimmer_split tests/test_glimmer_copy tests/test_glimmer_sample tests/test_glimmer_guide tests/test_glimmer_memory tests/test_glimmer_store tests/glimmer_fake_server
 	./tests/test_glimmer_split
+	./tests/test_glimmer_copy
 	./tests/test_glimmer_sample
 	./tests/test_glimmer_guide
 	./tests/test_glimmer_memory

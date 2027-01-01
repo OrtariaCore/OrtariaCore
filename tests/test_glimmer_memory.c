@@ -27,7 +27,7 @@ static bool build(void) {                                       // a small reque
 }
 static bool draw(void) {                                        // a reply of the fake engine
     char err[256]; const glg_opts o = {.schema = schema, .parallel = true}; glg *g = glg_new(V0, &o, err, sizeof err);
-    static glm_engine *e; static glm_gen s; int out[GLM_BLOCK]; const int tok[2] = {5, 6}; const glm_sampling p = {.temp = 0.0f, .top_p = 1.0f, .top_k = 64, .seed = 5101};
+    static glm_engine *e; static glm_gen s; int out[GLM_LINE]; const int tok[2] = {5, 6}; const glm_sampling p = {.temp = 0.0f, .top_p = 1.0f, .top_k = 64, .seed = 5101};
     if (!e) e = glm_open("", NULL, 4096, NULL, 0);
     fake_ties = 1;
     int k = glm_gen_start_guided(&s, e, tok, 2, 0, &p, g);

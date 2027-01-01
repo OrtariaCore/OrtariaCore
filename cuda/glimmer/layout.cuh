@@ -20,10 +20,18 @@
 #define GL_QDIM   4096
 #define GL_WINDOW 2048
 #define GL_RING   4096          // cells of a local ring: window + largest batch
+#ifndef GL_TREE
+#define GL_TREE   24            // rows of a decode pass, root + tree nodes: 16, 24 or 32
+#endif
 #ifndef GL_ROWS
-#define GL_ROWS   24            // rows of a decode pass, root + tree nodes: 16, 24 or 32
+#ifdef GL_AMD
+#define GL_ROWS   GL_TREE
+#else
+#define GL_ROWS   32            // the most rows of a pass: a passage copied from the text, in one line
+#endif
 #endif
 #define GL_CG     (GL_ROWS/8)   // column groups in the few-row activation layout
+#define GL_TCG    (GL_TREE/8)   // those of a tree
 #define GL_BLOCK  16            // positions of a draft block, also the longest accepted path
 #define GL_MAXB   2048          // largest prefill batch
 #define GL_MAXB_SMALL 1280      // the same with small buffers: reads 1.5% slower, 0.25 GiB less

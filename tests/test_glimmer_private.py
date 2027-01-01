@@ -40,12 +40,12 @@ class Server:
     def usage(self):
         return self.ask("GET", "/v1/kv-cache")[1]
 
-    def settled(self):
-        """what is there once the save under way has ended"""
+    def settled(self, some=False):
+        """what is there once the save under way has ended; some: it may not have begun, files are awaited"""
         was = None
         for _ in range(100):
             now = self.usage()
-            if now == was:
+            if now == was and (now["files"] or not some):
                 return now
             was = now
             time.sleep(0.1)
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as home:
     for v in ("yes", 1, []):
         s = Server(home) if v == "yes" else s
         check(s.chat("hi", ephemeral=v) == 400, f"ephemeral {v!r}: refused")
-    check(s.chat(text("c"), ephemeral=False) == 0 and s.settled()["files"] > 0, "an ordinary one is written")
+    check(s.chat(text("c"), ephemeral=False) == 0 and s.settled(some=True)["files"] > 0, "an ordinary one is written")
     check(all(os.stat(f).st_mode & 0o777 == 0o600 for f in files(home)) and os.stat(os.path.join(home, "glimmer")).st_mode & 0o777 == 0o700, "for its owner only")
     s.stop()
     s = Server(home)

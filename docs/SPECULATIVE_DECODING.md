@@ -122,6 +122,24 @@ Glimmer. The text was the same with and without for Qwen4 and Mistral 5. It was
 not for Glimmer, where another shape of the draft tree rounds differently: two
 of its four texts changed.
 
+### Glimmer: a whole passage at a time
+
+`DS4_GLIMMER_COPY=1` is another way, for answers that give a long passage back, such as a
+file with a few changes. It is off by default and needs the draft model. When at least the
+last 16 tokens were already in the text, the draft is skipped and the 31 tokens that
+followed them there are checked at once, in one line of 32 rows. Each token is still drawn
+by the whole model from its own row, with the noise of its number in the answer, so a wrong
+guess costs time and nothing else. A line that gives fewer than 14 tokens doubles the
+length asked for, up to 96; one that gives 20 or more brings it back to 16. An answer with
+a guide (JSON, tools) never uses it. Penalties are refused by this server anyway. It does
+not exist on Radeon cards. The reply then counts `copied_passes` and `copied_tokens` in
+`timings`.
+
+Its measure on an RTX 3090 is under way.
+
+The search for the passage and the lengths asked for come from Ember (MIT License,
+`licenses/ember-MIT.txt`).
+
 ## Qwen3.8: built-in MTP
 
 Both Qwen3.8 downloads include MTP and native BF16 n-grams in the main GGUF.

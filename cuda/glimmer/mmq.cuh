@@ -34,7 +34,7 @@ struct gl_mats {
 // Each warp keeps NS-1 stages of NU units in flight; BPS: blocks that must fit in an SM (bounds the registers).
 // Several matrices with the same input share one launch (segments).  GLU: the first half of the
 // tiles is the up matrix, the second the gate, the block writes silu(gate)*up.
-template <int NMT, int NU, bool GLU, int NW = 4, int NS = 2, int BPS = 2, int NC = GL_CG>
+template <int NMT, int NU, bool GLU, int NW = 4, int NS = 2, int BPS = 2, int NC = GL_TCG>
 static __global__ void __launch_bounds__(NW*32, BPS) gl_few(const gl_mats a) {
     constexpr int BYTES = NMT*NU*GL_REC;
     __shared__ __align__(16) char ring[NW*NS*BYTES];
@@ -208,7 +208,7 @@ static __device__ __forceinline__ void gl_glu_out(const gl_mats &a, const float 
 // The feed-forward up and gate matrices, silu(gate)*up, quantised in place for the down matrix.  A block computes
 // 32 rows, one sub-block of the activations, each of its two warps 16 rows of both matrices over all the units.
 // The sum of a unit needs its 8 sub-blocks: the last block to finish adds them, always in the same order.
-template <int NC = GL_CG>
+template <int NC = GL_TCG>
 static __global__ void __launch_bounds__(64, 4) gl_glu(const gl_mats a) {
     constexpr int NS = 2;
     __shared__ __align__(16) char wr[2][NS][2*GL_REC];
@@ -293,7 +293,7 @@ template <int NC, bool P8> struct gl_share_mem {
     static constexpr int NW = 4, NS = 2, REC = P8 ? GL_REC8 : GL_REC;
     char w[NS][NW][2][REC]; int4 y[NS][NC*GL_Y_INT4]; float sub[NS][P8 ? NC*64 : 4];
 };
-template <int NC = GL_CG, bool P8 = false>
+template <int NC = GL_TCG, bool P8 = false>
 static __global__ void __launch_bounds__(128, 2) gl_share(const gl_mats a) {
     typedef gl_share_mem<NC, P8> mem;
     constexpr int NMT = 2, NW = mem::NW, NS = mem::NS, REC = mem::REC;
@@ -529,7 +529,7 @@ template <int NC> static __device__ __forceinline__ void gl_few8_run(const gl_fe
             for (int m = 0; m < NMT; ++m)
                 a.dst[(int64_t)(c*8 + 2*t + (l & 1))*a.nrows + (tile + m)*16 + g + 8*(l >> 1)] = sum[m][c][l];
 }
-template <int NC = GL_CG>
+template <int NC = GL_TCG>
 static __global__ void __launch_bounds__(64, 4) gl_few8(const gl_few8_args a) {
     __shared__ __align__(16) gl_few8_mem<NC> mem;
     gl_few8_run<NC>(a, blockIdx.x*2, mem);

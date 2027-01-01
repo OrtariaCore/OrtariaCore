@@ -133,7 +133,7 @@ extern "C" int glm_open_vision(glm_engine *e, const char *path, char *err, size_
     ok = ok && gl_load_vision(l, e->vis);
     if (stage) cudaFreeHost(stage);
     glf_close(f);
-    ok = ok && gl_v_warm(e) && gl_spare(e);
+    ok = ok && gl_v_warm(e) && (gl_fit_on || gl_spare(e));
     if (!ok) { snprintf(err, nerr, "%s", e->err[0] ? e->err : cudaGetErrorString(cudaGetLastError())); return -1; }
     return 0;
 }

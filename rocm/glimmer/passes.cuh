@@ -14,7 +14,7 @@ static bool gl_in_parts(const gl_mat &) { return false; }                   // a
 static const bool gl_graphs = gla_on("DS4_GLIMMER_AMD_GRAPH");
 
 struct gl_rmat { gl_mat m; float *dst; int nrows; };
-template <int NC = GL_CG> static void gl_mul_few(cudaStream_t st, const char *w, const gl_yout &y, float *dst, int nrows, int nunits) {
+template <int NC = GL_TCG> static void gl_mul_few(cudaStream_t st, const char *w, const gl_yout &y, float *dst, int nrows, int nunits) {
     gla_few<NC>(st, {gla_of(w, dst, nrows)}, false, y.few, nullptr, nunits);
 }
 template <int NC> static void gl_mul_few(cudaStream_t st, const gl_mat &w, const gl_yout &y, const void *sub, float *dst, int nrows, int nunits) {
@@ -95,7 +95,7 @@ static void gl_attn_long(glm_engine *e, const gl_kv &kv, int n) {
 #define gl_mark(st, what) (void)0
 
 // 52 layers over n rows; decoding, n = 8*NC.  Leaves the last residual, not yet added, in x and h.
-template <bool WIDE, int NC = GL_CG>
+template <bool WIDE, int NC = GL_TCG>
 static void gl_layers(glm_engine *e, int n, int gsplit) {
     const cudaStream_t st = e->st;
     const auto yo = [&](int nunits) { gl_yout y = WIDE ? e->wide : e->few; y.wide.nunits = nunits; return y; };

@@ -1,4 +1,4 @@
-// Muse Glimmer 1.5 30B, CUDA engine: exact Q4_K, IQ3_S or low-bit weights, up to 32 rows per decode pass, wide prefill.
+// Muse Glimmer 1.5 30B, CUDA engine: exact Q4_K, IQ3_S or low-bit weights, 24 rows per decode pass, 32 for a copied passage, wide prefill.
 #include "ds4_glimmer.h"
 #include "ds4_ram_watch.h"
 #include "cuda/glimmer/layout.cuh"
@@ -31,7 +31,7 @@ static bool gl_low5;            // this card does: gl_card
 #include <initializer_list>
 #include <vector>
 
-static_assert(GL_ROWS == GLM_ROWS && GL_BLOCK == GLM_BLOCK && GL_ROWS % 8 == 0 && GL_ROWS <= 32, "rows");
+static_assert(GL_TREE == GLM_ROWS && GL_BLOCK == GLM_BLOCK && GL_TREE % 8 == 0 && GL_ROWS <= GLM_LINE && (GL_ROWS == GL_TREE || GL_ROWS == GLM_LINE), "rows");
 static_assert(sizeof(gl_cand) == sizeof(glm_cand) && sizeof(gl_lattice) == sizeof(glm_lattice), "host layouts");
 #define GL_DL 5
 #define GL_MASK_TOKEN 201818
@@ -87,6 +87,8 @@ struct glm_engine {
     bool dry;                           // adds up the buffers in vram, allocates none: gl_need
     bool small;                         // IQ3_S or low-bit model, for a card of 16 or 12 GB: small buffers, images from the memory of the host
     int maxb, lseg;                     // largest batch, keys of a segment of the long attention
+    bool line;                          // passes of GL_ROWS rows in one line are possible: gl_line_on
+    int rows;                           // the most of a pass: GL_ROWS, or GL_TREE
     char *arena; size_t arena_size, arena_used; // where gl_load puts what it reads
     const char *weights; size_t weights_size;   // arena of the model and of the draft
     std::vector<void *> dev, host;
@@ -101,9 +103,11 @@ struct glm_engine {
     uint32_t *qf, *part; float2 *ms;
     gl_yout few, wide, ffew;            // ffew: activations of the down matrix
     float *part_ff; int *cnt_ff;
-    gl_cells *cells;
+    gl_cells *cells, *hcells;
+    char *kv;                           // the block of gl_caches
     gl_cand *cand, *hcand;
-    cudaGraphExec_t pass[1 + GL_CG];    // short context, then far into it with 8, 16, .. rows
+    cudaGraphExec_t pass[1 + GL_TCG];   // short context, then far into it with 8, 16, .. rows
+    cudaGraphExec_t lines[2], feed;     // GL_ROWS rows, short and far; the accepted rows of a pass into the draft, alone
     // draft
     bool has_draft;
     const char *fc; const float *enc_norm, *dnorm;
@@ -124,6 +128,9 @@ struct glm_engine {
 // Key ranges of the attention.  One block fits in an SM and a range is 6 blocks: 13 ranges fill 78 of the 82 SMs of an
 // RTX 3090.  The same on every card: the sums of the ranges round differently when their number changes.
 static const int GL_SPLIT_LOCAL = 13, GL_SPLIT_MAX = 40;
+
+// What the next engines are opened with: glm_setup.
+static bool gl_line_on, gl_fit_on;
 
 static void *gl_dev(glm_engine *e, size_t n) {
     void *p = nullptr;
@@ -398,7 +405,7 @@ static constexpr bool gl_graphs = true;     // a pass is a CUDA graph
 static bool gl_head_sub(const gl_mat &head) { return head.f == GL_F8; }
 static int gl_tiles(int nmt, int ntiles) { return (ntiles + nmt - 1)/nmt; }
 
-template <int NC = GL_CG>
+template <int NC = GL_TCG>
 static void gl_mul_few(cudaStream_t st, const char *w, const gl_yout &y, float *dst, int nrows, int nunits) {
     const gl_mats m = {{{w, dst, nrows/16}}, 1, nullptr, y.few, nunits};
     gl_few<2, 1, false, 2, 2, 4, NC><<<gl_tiles(2, nrows/16), 64, 0, st>>>(m);
@@ -428,7 +435,7 @@ template <int NC, bool GLU> static void gl_launch_low(cudaStream_t st, gl_low_ar
         return;
     }
     a.split = c.split; a.parts = c.parts;
-    gl_low_few<NC, GLU><<<c.blocks, 256, sizeof(gl_low_mem<GLU>), st>>>(a);
+    gl_low_few<NC, GLU><<<c.blocks, 256, sizeof(gl_low_mem<GLU, NC>), st>>>(a);
 }
 static gl_low_cut gl_down_shape() {
     if (gl_low5) return {1, 3, 0};
@@ -552,18 +559,25 @@ typedef gl_ltile gl_ltiles[2*GL_LNT];
 static_assert(sizeof(gl_mixed_mem<GL_CG>) <= GL_SMEM_PLAIN && sizeof(gl_few8_mem<GL_CG>) <= GL_SMEM_PLAIN && GL_LUT3_BIG*4 <= GL_SMEM_PLAIN, "shared memory without asking");
 static_assert(alignof(gl_ltile) <= 16 && alignof(gl_read_mem<false>) <= 16 && alignof(gl_read_mem<true>) <= 16 && alignof(gl_read3_mem) <= 16 && alignof(gl_ffn3_mem) <= 16 &&
               alignof(gl_share4<GL_CG>) <= 16 && alignof(gl_share8<GL_CG>) <= 16 && alignof(gl_mixed_mem<GL_CG>) <= 16 && alignof(gl_low_rmem<true>) <= 16, "aligned like the arrays of the kernels");
+template <int NC> static bool gl_line_setup(glm_engine *e) {  // the kernels of a line, whose code goes to the card only then
+    if constexpr (NC > GL_TCG) return GL_SMEM(gl_share4<NC>, gl_share<NC, false>) && GL_SMEM(gl_share8<NC>, gl_share<NC, true>) &&
+        GL_SMEM(gl_ffn3_mem, gl_ffn3<true, NC>) && GL_SMEM(gl_ffn3_mem, gl_ffn3<false, NC>) &&
+        gl_smem<sizeof(gl_low_mem<false, NC>)>(e, gl_low_few<NC, false>, "gl_low_few<NC, false>") && gl_smem<sizeof(gl_low_mem<true, NC>)>(e, gl_low_few<NC, true>, "gl_low_few<NC, true>");
+    else return true;
+}
 static bool gl_read_setup(glm_engine *e) {
+    if (e->line && !gl_line_setup<GL_CG>(e)) return false;
     if (gl_low5 && (!GL_SMEM(gl32::gl_low_rmem<false>, gl32::gl_low_read<false>) || !GL_SMEM(gl32::gl_low_rmem<true>, gl32::gl_low_read<true>))) return false;
     return
         GL_SMEM(gl_ltiles, gl_long_attn) &&
-        GL_SMEM(gl_share4<1>, gl_share<1, false>) && GL_SMEM(gl_share4<2>, gl_share<2, false>) && GL_SMEM(gl_share4<GL_CG>, gl_share<GL_CG, false>) &&
-        GL_SMEM(gl_share8<1>, gl_share<1, true>) && GL_SMEM(gl_share8<2>, gl_share<2, true>) && GL_SMEM(gl_share8<GL_CG>, gl_share<GL_CG, true>) &&
+        GL_SMEM(gl_share4<1>, gl_share<1, false>) && GL_SMEM(gl_share4<2>, gl_share<2, false>) && GL_SMEM(gl_share4<GL_TCG>, gl_share<GL_TCG, false>) &&
+        GL_SMEM(gl_share8<1>, gl_share<1, true>) && GL_SMEM(gl_share8<2>, gl_share<2, true>) && GL_SMEM(gl_share8<GL_TCG>, gl_share<GL_TCG, true>) &&
         GL_SMEM(gl_ffn3_mem, gl_ffn3<true, 1>) && GL_SMEM(gl_ffn3_mem, gl_ffn3<true, 2>) && GL_SMEM(gl_ffn3_mem, gl_ffn3<true, 3>) &&
         GL_SMEM(gl_ffn3_mem, gl_ffn3<false, 1>) && GL_SMEM(gl_ffn3_mem, gl_ffn3<false, 2>) && GL_SMEM(gl_ffn3_mem, gl_ffn3<false, 3>) &&
         GL_SMEM(gl_read3_mem, gl_read3<false>) && GL_SMEM(gl_read3_mem, gl_read3<true>) &&
         GL_SMEM(gl_read_mem<false>, gl_read<false, false>) && GL_SMEM(gl_read_mem<false>, gl_read<true, false>) && GL_SMEM(gl_read_mem<true>, gl_read<false, true>) &&
-        GL_SMEM(gl_low_mem<false>, gl_low_few<1, false>) && GL_SMEM(gl_low_mem<false>, gl_low_few<2, false>) && GL_SMEM(gl_low_mem<false>, gl_low_few<GL_CG, false>) &&
-        GL_SMEM(gl_low_mem<true>, gl_low_few<1, true>) && GL_SMEM(gl_low_mem<true>, gl_low_few<2, true>) && GL_SMEM(gl_low_mem<true>, gl_low_few<GL_CG, true>) &&
+        GL_SMEM(gl_low_mem<false>, gl_low_few<1, false>) && GL_SMEM(gl_low_mem<false>, gl_low_few<2, false>) && GL_SMEM(gl_low_mem<false>, gl_low_few<GL_TCG, false>) &&
+        GL_SMEM(gl_low_mem<true>, gl_low_few<1, true>) && GL_SMEM(gl_low_mem<true>, gl_low_few<2, true>) && GL_SMEM(gl_low_mem<true>, gl_low_few<GL_TCG, true>) &&
         GL_SMEM(gl_low_rmem<false>, gl_low_read<false>) && GL_SMEM(gl_low_rmem<true>, gl_low_read<true>);
 }
 
@@ -610,7 +624,7 @@ static void gl_mark(cudaStream_t st, const char *what) {
 #endif
 
 // 52 layers over n rows; decoding, n = 8*NC.  Leaves the last residual, not yet added, in x and h.
-template <bool WIDE, int NC = GL_CG>
+template <bool WIDE, int NC = GL_TCG>
 static void gl_layers(glm_engine *e, int n, int gsplit) {
     const cudaStream_t st = e->st;
     const bool decode = !WIDE;
@@ -702,7 +716,7 @@ static void gl_layers(glm_engine *e, int n, int gsplit) {
 #endif
 
 // Final norm of nr rows starting at row r0, head, candidates.  wide: after a batch, whose h is not in parts.
-template <int NC = GL_CG>
+template <int NC = GL_TCG>
 static void gl_head(glm_engine *e, int r0, int nr, bool wide) {
     const cudaStream_t st = e->st;
     const gl_resid_args a = {e->x + (int64_t)r0*GL_EMBD, e->h + (int64_t)r0*GL_EMBD, e->l[GL_NL - 1].pfn, e->out_norm,
@@ -737,18 +751,18 @@ template <int NC>
 static void gl_pass_of(glm_engine *e, int nc, int split) {
     if constexpr (NC > 0) { if (nc == NC) gl_pass_rows<NC>(e, split); else gl_pass_of<NC - 1>(e, nc, split); }
 }
-static int gl_build_pass(glm_engine *e, int which) {
+static int gl_build_pass(glm_engine *e, cudaGraphExec_t *to, int nc, bool far) {
     cudaGraph_t g;
     GL_CK(cudaStreamBeginCapture(e->st, cudaStreamCaptureModeThreadLocal));
-    gl_pass_of<GL_CG>(e, which ? which : GL_CG, which ? GL_SPLIT_MAX : GL_SPLIT_LOCAL);
+    gl_pass_of<GL_CG>(e, nc, far ? GL_SPLIT_MAX : GL_SPLIT_LOCAL);
     GL_CK(cudaStreamEndCapture(e->st, &g));
-    GL_CK(cudaGraphInstantiate(&e->pass[which], g, 0));
+    GL_CK(cudaGraphInstantiate(to, g, 0));
     GL_CK(cudaGraphDestroy(g));
     return 0;
 }
 
 // Target features of n rows (decode: the accepted rows) -> keys and values of the draft.
-template <bool WIDE>
+template <bool WIDE, int NC = GL_BLOCK/8>
 static void gl_inject_rows(glm_engine *e, int n, const gl_params *p) {
     const cudaStream_t st = e->st;
     gl_caps c;
@@ -756,7 +770,7 @@ static void gl_inject_rows(glm_engine *e, int n, const gl_params *p) {
     gl_yout y = WIDE ? e->wide : e->few;
     y.wide.nunits = 130;
     gl_quant_caps<WIDE><<<dim3(26, n), 160, 0, st>>>(c, p, y);
-    if (WIDE) gl_mul_read(st, {{{e->fc, GL_F4}, e->h, GL_EMBD}}, nullptr, y, nullptr, n, 130); else gl_mul_few<2>(st, e->fc, e->few, e->h, GL_EMBD, 130);
+    if (WIDE) gl_mul_read(st, {{{e->fc, GL_F4}, e->h, GL_EMBD}}, nullptr, y, nullptr, n, 130); else gl_mul_few<NC>(st, e->fc, e->few, e->h, GL_EMBD, 130);
     y.wide.nunits = 26;
     const gl_resid_args ra = {e->h, nullptr, nullptr, e->enc_norm, nullptr, y, 0.0f, 1e-5f};
     gl_resid<WIDE><<<n, 832, 0, st>>>(ra);
@@ -773,7 +787,7 @@ static void gl_inject_rows(glm_engine *e, int n, const gl_params *p) {
     const auto s = [&](int i) { return gla_of(m.s[i].w, m.s[i].dst, 1024); };
     if (!WIDE) gla_few<2>(st, {s(0), s(1), s(2), s(3), s(4), s(5), s(6), s(7), s(8), s(9)}, false, e->few.few, nullptr, 26);
 #else
-    if (!WIDE) gl_few<2, 1, false, 2, 2, 4, 2><<<320, 64, 0, st>>>(m);
+    if (!WIDE) gl_few<2, 1, false, 2, 2, 4, NC><<<320, 64, 0, st>>>(m);
 #endif
     gl_inject<<<dim3(GL_DL, n), 256, 0, st>>>(ia);
 }
@@ -876,28 +890,56 @@ extern "C" int glm_draft(glm_engine *e, int anchor, int pos, const int *acc, int
     GL_CK(cudaStreamSynchronize(e->st));
     return 0;
 }
+// The accepted rows of the last pass into the draft, without drafts: before a line, and after one that is longer than a block.
+extern "C" int glm_feed(glm_engine *e, int pos, const int *acc, int n_acc) {
+    if (!e->line || n_acc < 1 || n_acc > GL_ROWS || pos < n_acc) return -1;
+    gl_params *p = e->hdp;
+    p->pos0 = pos; p->n = GL_ROWS; p->n_acc = n_acc; p->pos_acc = pos - n_acc;
+    for (int i = 0; i < GL_ROWS; ++i) { p->tok[i] = p->depth[i] = 0; p->anc[i] = 0; p->acc[i] = i < n_acc ? acc[i] : 0; }
+    if (!gl_graphs) {
+        cudaMemcpyAsync(e->dp, e->hdp, sizeof(gl_params), cudaMemcpyHostToDevice, e->st);
+        gl_inject_rows<false, GL_CG>(e, GL_ROWS, e->dp);
+        GL_CK(cudaStreamSynchronize(e->st));
+        GL_CK(cudaGetLastError());
+        return 0;
+    }
+    if (!e->feed) {                                             // at the start: gl_warm
+        cudaGraph_t g;
+        GL_CK(cudaStreamBeginCapture(e->st, cudaStreamCaptureModeThreadLocal));
+        cudaMemcpyAsync(e->dp, e->hdp, sizeof(gl_params), cudaMemcpyHostToDevice, e->st);
+        gl_inject_rows<false, GL_CG>(e, GL_ROWS, e->dp);
+        GL_CK(cudaStreamEndCapture(e->st, &g));
+        GL_CK(cudaGraphInstantiate(&e->feed, g, 0));
+        GL_CK(cudaGraphDestroy(g));
+    }
+    GL_CK(cudaGraphLaunch(e->feed, e->st));
+    GL_CK(cudaStreamSynchronize(e->st));                        // the next draft writes the same parameters
+    return 0;
+}
 extern "C" const glm_lattice *glm_lattices(const glm_engine *e) { return (const glm_lattice *)e->hlat; }
 
 extern "C" int glm_pass(glm_engine *e, const int *tok, const int *depth, const uint32_t *anc, int n, int pos0, const int *acc, int n_acc) {
-    if (n < 1 || n > GL_ROWS || n_acc < 0 || n_acc > GL_BLOCK || pos0 < n_acc || pos0 + GL_ROWS > e->ctx) return -1;
+    const bool line = n > GL_TREE;
+    if (n < 1 || n > e->rows || n_acc < 0 || n_acc > e->rows || pos0 < n_acc || pos0 + (line ? GL_ROWS : GL_TREE) > e->ctx) return -1;
     gl_params *p = e->hp;
     p->pos0 = pos0; p->n = n; p->n_acc = n_acc; p->pos_acc = pos0 - n_acc;
     for (int i = 0; i < GL_ROWS; ++i) {
         p->tok[i] = i < n ? tok[i] : 0; p->depth[i] = i < n ? depth[i] : 0; p->anc[i] = i < n ? anc[i] : 1u << i;
         p->acc[i] = i < n_acc ? acc[i] : 0;
     }
-    const int which = pos0 > GLM_FAR ? (n + 7)/8 : 0;
+    const int which = pos0 > GLM_FAR ? (n + 7)/8 : 0, nc = line ? GL_CG : which ? which : GL_TCG;
 #ifdef GLM_DEBUG
-    if (gl_marks) { gl_mark(e->st, "debut"); gl_pass_of<GL_CG>(e, which ? which : GL_CG, which ? GL_SPLIT_MAX : GL_SPLIT_LOCAL); GL_CK(cudaStreamSynchronize(e->st)); return 0; }
+    if (gl_marks) { gl_mark(e->st, "debut"); gl_pass_of<GL_CG>(e, nc, which ? GL_SPLIT_MAX : GL_SPLIT_LOCAL); GL_CK(cudaStreamSynchronize(e->st)); return 0; }
 #endif
     if (!gl_graphs) {
-        gl_pass_of<GL_CG>(e, which ? which : GL_CG, which ? GL_SPLIT_MAX : GL_SPLIT_LOCAL);
+        gl_pass_of<GL_CG>(e, nc, which ? GL_SPLIT_MAX : GL_SPLIT_LOCAL);
         GL_CK(cudaStreamSynchronize(e->st));
         GL_CK(cudaGetLastError());
         return 0;
     }
-    if (!e->pass[which] && gl_build_pass(e, which)) return -1;
-    GL_CK(cudaGraphLaunch(e->pass[which], e->st));
+    cudaGraphExec_t *const g = line ? &e->lines[which != 0] : &e->pass[which];
+    if (!*g && gl_build_pass(e, g, nc, which != 0)) return -1;
+    GL_CK(cudaGraphLaunch(*g, e->st));
     GL_CK(cudaStreamSynchronize(e->st));
     return 0;
 }
@@ -937,7 +979,7 @@ extern "C" int glm_prefill(glm_engine *e, const int *tok, int n, int pos) {
 
 extern "C" const glm_cand *glm_cands(const glm_engine *e) { return (const glm_cand *)e->hcand; }
 extern "C" int glm_logits(glm_engine *e, int row, float *out) {
-    if (row < 0 || row >= GL_ROWS) return -1;
+    if (row < 0 || row >= e->rows) return -1;
     GL_CK(cudaMemcpy(out, e->logits + (int64_t)row*GL_VOCAB, GL_VOCAB*sizeof(float), cudaMemcpyDeviceToHost));
     return 0;
 }
@@ -952,11 +994,14 @@ extern "C" int glm_dump(glm_engine *e, char what, float *out, size_t n) {
 extern "C" size_t glm_vram(const glm_engine *e) { return e->vram; }
 
 // ---- open and close ------------------------------------------------------------------------------
+static void gl_drop_passes(glm_engine *e) {                     // the graphs that know where the caches are
+    for (cudaGraphExec_t *g : {&e->pass[0], &e->lines[0]}) for (int i = 0; i < (g == e->lines ? 2 : 1 + GL_TCG); ++i) { if (g[i]) cudaGraphExecDestroy(g[i]); g[i] = nullptr; }
+}
 extern "C" void glm_close(glm_engine *e) {
     if (!e) return;
     if (e->st) cudaStreamSynchronize(e->st);
-    for (cudaGraphExec_t g : e->pass) if (g) cudaGraphExecDestroy(g);
-    if (e->draft) cudaGraphExecDestroy(e->draft);
+    gl_drop_passes(e);
+    for (cudaGraphExec_t g : {e->draft, e->feed}) if (g) cudaGraphExecDestroy(g);
     for (void *p : e->dev) cudaFree(p);
     for (void *p : e->host) cudaFreeHost(p);
     if (e->st) cudaStreamDestroy(e->st);
@@ -964,19 +1009,21 @@ extern "C" void glm_close(glm_engine *e) {
     delete e;
 }
 
-static bool gl_buffers(glm_engine *e) {
-    const size_t B = e->maxb;
-    size_t cell[GL_NL], total = 0;
-    for (int i = 0; i < GL_NL; ++i) {
-        const bool glob = i % 4 == 3;
-        const size_t bytes = 2*(glob ? GL_Q4V : GL_F16V);
-        cell[i] = bytes;
-        total += 2*bytes*((size_t)(glob ? e->ctx + GL_ROWS : GL_RING) + GL_ROWS);
-    }
+// The caches of the text model for ctx tokens: the only memory that follows the context.
+static size_t gl_cell(int layer) { return 2*(layer % 4 == 3 ? GL_Q4V : GL_F16V); }
+static size_t gl_cache_bytes(int ctx) {
+    size_t total = 0;
+    for (int i = 0; i < GL_NL; ++i) total += 2*gl_cell(i)*((size_t)(i % 4 == 3 ? ctx + GL_ROWS : GL_RING) + GL_ROWS);
+    return total;
+}
+static bool gl_caches(glm_engine *e) {
+    const size_t total = gl_cache_bytes(e->ctx);
+    size_t cell[GL_NL];
+    for (int i = 0; i < GL_NL; ++i) cell[i] = gl_cell(i);
     char *kv;
-    gl_cells *hc;
-    if (!gl_new(e, kv, total) || !gl_new(e, e->cells, 2*GL_NL) || !gl_pin(e, hc, 2*GL_NL)) return false;
-    if (!gl_zero(e, kv, total)) return false;
+    gl_cells *const hc = e->hcells;
+    if (!gl_new(e, kv, total) || !gl_zero(e, kv, total)) return false;
+    e->kv = kv;
     for (int i = 0; i < GL_NL; ++i) {
         const bool glob = i % 4 == 3;
         const size_t n = glob ? e->ctx + GL_ROWS : GL_RING;
@@ -985,7 +1032,11 @@ static bool gl_buffers(glm_engine *e) {
         c.mask = glob ? -1 : GL_RING - 1; c.window = glob ? 0 : GL_WINDOW; c.q4 = glob; c.nkv = 2;
         hc[2*i] = {c.k, c.pk, (int)cell[i], c.mask}; hc[2*i + 1] = {c.v, c.pv, (int)cell[i], c.mask};
     }
-    if (!e->dry && cudaMemcpy(e->cells, hc, 2*GL_NL*sizeof(gl_cells), cudaMemcpyHostToDevice) != cudaSuccess) return false;
+    return e->dry || cudaMemcpy(e->cells, hc, 2*GL_NL*sizeof(gl_cells), cudaMemcpyHostToDevice) == cudaSuccess;
+}
+static bool gl_buffers(glm_engine *e) {
+    const size_t B = e->maxb;
+    if (!gl_new(e, e->cells, 2*GL_NL) || !gl_pin(e, e->hcells, 2*GL_NL) || !gl_caches(e)) return false;
     if (e->has_draft) {
         const size_t cell = GL_DNKV*GL_F16V, n = GL_RING + GL_ROWS;
         char *b;
@@ -996,24 +1047,27 @@ static bool gl_buffers(glm_engine *e) {
         }
         if (!gl_new(e, e->cap[0], 5*B*GL_EMBD)) return false;
         for (int i = 1; i < 5; ++i) e->cap[i] = e->cap[0] + i*B*GL_EMBD;
-        if (!gl_new(e, e->dp, 1) || !gl_pin(e, e->hdp, 1) || !gl_new(e, e->bf, (size_t)(GL_EMBD/16)*64) || !gl_new(e, e->dlogits, (size_t)GL_ROWS*GL_VOCAB) ||
+        if (!gl_new(e, e->dp, 1) || !gl_pin(e, e->hdp, 1) || !gl_new(e, e->bf, (size_t)(GL_EMBD/16)*64) || !(e->line || gl_new(e, e->dlogits, (size_t)GL_TREE*GL_VOCAB)) ||
             !gl_new(e, e->dcand, GL_ROWS) || !gl_new(e, e->top16, GL_ROWS) || !gl_new(e, e->lat, GL_ROWS) || !gl_pin(e, e->hlat, GL_ROWS)) return false;
     }
     const size_t units = e->has_draft ? 130 : 78;
-    const size_t part = std::max((size_t)GL_SPLIT_MAX*GL_ROWS, B);
-    return gl_new(e, e->p, 1) && gl_pin(e, e->hp, 1) && gl_new(e, e->ptok, B) && gl_pin(e, e->hptok, B) &&
+    const size_t part = std::max((size_t)GL_SPLIT_MAX*e->rows, B);
+    const bool ok = gl_new(e, e->p, 1) && gl_pin(e, e->hp, 1) && gl_new(e, e->ptok, B) && gl_pin(e, e->hptok, B) &&
         gl_new(e, e->x, B*GL_EMBD) && gl_new(e, e->h, B*GL_EMBD) && gl_new(e, e->q, B*GL_QDIM) && gl_new(e, e->g, B*GL_QDIM) &&
         gl_new(e, e->k, B*256) && gl_new(e, e->v, B*256) && gl_new(e, e->ff, B*GL_FF) && gl_new(e, e->qf, B*GL_QDIM/2) &&
         gl_new(e, e->part, part*GL_QDIM/2) && gl_new(e, e->ms, part*GL_NHEAD) &&
         gl_new(e, e->few.few, units*GL_CG*GL_Y_INT4) && gl_new(e, e->ffew.few, units*GL_CG*GL_Y_INT4) &&
         gl_new(e, e->part_ff, units*GL_ROWS*8) && gl_new(e, e->cnt_ff, units) && gl_zero(e, e->cnt_ff, units*sizeof(int)) && gl_new(e, e->wide.wide.q, B/8*units*GL_YW_INTS) && gl_new(e, e->wide.wide.s, B*units) &&
-        gl_new(e, e->logits, (size_t)GL_ROWS*GL_VOCAB) && gl_new(e, e->cmax, (size_t)GL_ROWS*GL_NCHUNK) &&
+        gl_new(e, e->logits, (size_t)e->rows*GL_VOCAB) && gl_new(e, e->cmax, (size_t)GL_ROWS*GL_NCHUNK) &&
         gl_new(e, e->cand, GL_ROWS) && gl_pin(e, e->hcand, GL_ROWS);
+    if (e->line) e->dlogits = e->logits;                        // those of the drafts are read before the pass that follows
+    return ok;
 }
 
 // What an engine takes on the card, known before minutes of reading: weights, buffers, and what gl_warm was seen to add.
 static const size_t GL_CODE = (size_t)24 << 20, GL_CODE_V = (size_t)8 << 20;      // the kernels, those of the images
 static bool gl_kind(glm_engine *e, const glf_file *f) {         // the sizes of the buffers follow the format of the model
+    e->line = gl_line_on && e->has_draft && GL_ROWS > GL_TREE; e->rows = e->line ? GL_ROWS : GL_TREE;
     const glf_tensor *t = glf_find(f, "blk.0.ffn_up.weight");
     const bool low = gl_low_file(f);
     e->small = low || (t && t->type == GLF_IQ3_S);
@@ -1028,7 +1082,7 @@ static size_t gl_weights(const glf_file *f) {
 // Buffers for ctx tokens; with images, theirs and the weights that the encoder keeps on the card.  0: no memory.
 static size_t gl_need(const glm_engine *e, size_t weights, int ctx, const size_t *vision) {
     glm_engine d = {};
-    d.dry = true; d.ctx = ctx; d.has_draft = e->has_draft; d.small = e->small; d.maxb = e->maxb; d.lseg = e->lseg;
+    d.dry = true; d.ctx = ctx; d.has_draft = e->has_draft; d.small = e->small; d.maxb = e->maxb; d.lseg = e->lseg; d.line = e->line; d.rows = e->rows;
     gl_vision v = {};
     bool ok = gl_buffers(&d);
     if (ok && vision) { d.vis = &v; ok = gl_v_buffers(&d) && gl_dev(&d, *vision + GL_CODE_V); }
@@ -1046,7 +1100,7 @@ static bool gl_room(glm_engine *e, size_t weights) {
     return false;
 }
 
-extern "C" int glm_room(const char *target, const char *draft, const char *vision, int ctx, size_t margin, size_t *needed, size_t *left, char *err, size_t nerr) {
+extern "C" int glm_room(const char *target, const char *draft, const char *vision, int ctx, int most, size_t margin, size_t *needed, size_t *left, char *err, size_t nerr) {
     glm_engine e = {};
     size_t bytes = 0, vis = 0, host = 0, all = 0; int found = -1;
     const char *const path[] = {target, draft, vision};
@@ -1060,7 +1114,7 @@ extern "C" int glm_room(const char *target, const char *draft, const char *visio
         glf_close(f);
     }
     if (!gl_card(&e) || !gl_free(&e, *left, all)) { snprintf(err, nerr, "%s", e.err); return -1; }
-    for (int c = ctx ? ctx : GLM_ROOM_MAX; c >= (ctx ? ctx : GLM_ROOM_MIN) && found < 0; c /= 2) {
+    for (int c = ctx ? ctx : most ? most : GLM_ROOM_MAX; c >= (ctx ? ctx : std::min(GLM_ROOM_MIN, c)) && found < 0; c /= 2) {
         *needed = gl_need(&e, bytes, c, vision ? &vis : nullptr);
         if (!*needed) { snprintf(err, nerr, "out of memory"); return -1; }
         if (*needed + margin <= *left) found = c;
@@ -1082,12 +1136,65 @@ static bool gl_try(glm_engine *e) {
     int depth[GL_ROWS]; uint32_t anc[GL_ROWS];                   // the graphs
     for (int i = 0; i < GL_ROWS; ++i) { depth[i] = i; anc[i] = (2u << i) - 1; }
     if (e->has_draft && glm_draft(e, 0, 0, nullptr, 0)) return false;
-    if (glm_pass(e, tok.data(), depth, anc, GL_ROWS, 0, nullptr, 0)) return false;
-    for (int n = 8; n <= GL_ROWS && GLM_FAR + 1 + GL_ROWS <= e->ctx; n += 8) if (glm_pass(e, tok.data(), depth, anc, n, GLM_FAR + 1, nullptr, 0)) return false;
+    if (glm_pass(e, tok.data(), depth, anc, GL_TREE, 0, nullptr, 0)) return false;
+    for (int n = 8; n <= GL_TREE && GLM_FAR + 1 + GL_TREE <= e->ctx; n += 8) if (glm_pass(e, tok.data(), depth, anc, n, GLM_FAR + 1, nullptr, 0)) return false;
+    for (int far = 0; e->line && far < 2; ++far) {               // a line, and its rows into the draft
+        const int pos = far ? GLM_FAR + 1 : 0;
+        if (pos + GL_ROWS <= e->ctx && (glm_pass(e, tok.data(), depth, anc, GL_ROWS, pos, nullptr, 0) || glm_feed(e, pos + GL_ROWS, depth, GL_ROWS))) return false;
+    }
     return true;
 }
 
 static bool gl_warm(glm_engine *e) { return gl_first(e, gl_try(e), "the first pass"); }
+
+extern "C" int glm_setup(int line, int fit) {
+    gl_line_on = line && GL_ROWS > GL_TREE; gl_fit_on = fit != 0;
+    return gl_line_on;
+}
+// The step under ctx of those that glm_room tries.
+static int gl_lower(int ctx) {
+    int c = GLM_ROOM_MAX;
+    while (c >= ctx) c /= 2;
+    return c;
+}
+// Other caches, for fewer tokens, in the place of these: the weights and the other buffers stay.
+static bool gl_shrink(glm_engine *e, int ctx) {
+    if (cudaStreamSynchronize(e->st) != cudaSuccess) return false;
+    gl_drop_passes(e);
+    e->dev.erase(std::remove(e->dev.begin(), e->dev.end(), (void *)e->kv), e->dev.end());
+    cudaFree(e->kv); e->kv = nullptr; e->vram -= gl_cache_bytes(e->ctx); e->ctx = ctx;
+    return gl_caches(e) && gl_warm(e);
+}
+// Windows lets the memory of the card move while minutes of reading pass, and what no longer fits goes to the RAM without an
+// error: so what is free is asked again once all has been used (gl_warm).
+extern "C" int glm_fit(glm_engine *e, const char *vision, size_t margin, size_t *left, char *err, size_t nerr) {
+    size_t all = 0, later = 0;
+    if (vision) {                                               // the image encoder is not open yet: what it will take
+        size_t card = 0, host = 0;
+        glf_file *f = glf_open(vision, err, nerr);
+        if (!f) return -1;
+        gl_v_sizes(f, e->small, card, host); glf_close(f);
+        glm_engine d = {}; gl_vision v = {};
+        d.dry = true; d.has_draft = e->has_draft; d.small = e->small; d.vis = &v;
+        const bool ok = gl_v_buffers(&d) && gl_dev(&d, card + GL_CODE_V);
+        for (void *p : d.host) free(p);
+        if (!ok) { snprintf(err, nerr, "out of memory"); return -1; }
+        later = d.vram;
+    }
+    for (e->err[0] = 0; ; ) {
+        if (!gl_free(e, *left, all)) break;
+        *left = *left > later ? *left - later : 0;
+        if (*left >= margin) return e->ctx;
+        int c = gl_lower(e->ctx);
+        while (c > GLM_ROOM_MIN && *left + gl_cache_bytes(e->ctx) - gl_cache_bytes(c) < margin) c /= 2;
+        if (c < GLM_ROOM_MIN) {
+            snprintf(e->err, sizeof(e->err), "not enough GPU memory: once loaded with %d tokens, %zu MiB left of %zu and %d of margin wanted", e->ctx, *left >> 20, all >> 20, gl_mib(margin)); break;
+        }
+        if (!gl_shrink(e, c)) break;
+    }
+    snprintf(err, nerr, "%s", e->err[0] ? e->err : cudaGetErrorString(cudaGetLastError()));
+    return -1;
+}
 
 extern "C" glm_engine *glm_open(const char *target, const char *draft, int ctx, char *err, size_t nerr) {
     glm_engine *e = new glm_engine();
@@ -1109,7 +1216,7 @@ extern "C" glm_engine *glm_open(const char *target, const char *draft, int ctx, 
         if (dstage) cudaFree(dstage);
     }
     glf_close(f); glf_close(df);
-    if (!ok || !gl_buffers(e) || !gl_warm(e) || !gl_spare(e)) {
+    if (!ok || !gl_buffers(e) || !gl_warm(e) || !(gl_fit_on || gl_spare(e))) {
         snprintf(err, nerr, "%s", e->err[0] ? e->err : cudaGetErrorString(cudaGetLastError()));
         glm_close(e); return nullptr;
     }

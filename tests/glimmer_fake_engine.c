@@ -7,7 +7,7 @@
 #include <unistd.h>
 #define GB 64
 #define RB 96
-struct glm_engine { int ctx, at; uint8_t *g, *r; glm_cand c; };
+struct glm_engine { int ctx, at, eyes; uint8_t *g, *r; glm_cand c; };
 struct glm_io { glm_engine *e; uint8_t *b; };
 volatile int fake_hold;                                         // while set, the engine is busy with whoever has it
 int fake_ties;                                                  // more equal logits than the list of candidates holds: all are read
@@ -25,14 +25,25 @@ glm_engine *glm_open(const char *target, const char *draft, int ctx, char *err, 
     glm_engine *e = calloc(1, sizeof *e); e->ctx = ctx; e->g = calloc((size_t)ctx, GB); e->r = calloc(GLM_RING, RB); return e;
 }
 // GLIMMER_FAKE_FREE: MiB free on the card, unlimited without it.  A context takes 1000 MiB and 1 for 512 tokens, images 500.
-int glm_room(const char *target, const char *draft, const char *vision, int ctx, size_t margin, size_t *needed, size_t *left, char *err, size_t nerr) {
+int glm_room(const char *target, const char *draft, const char *vision, int ctx, int most, size_t margin, size_t *needed, size_t *left, char *err, size_t nerr) {
     (void)target; (void)draft;
     const char *f = getenv("GLIMMER_FAKE_FREE"); *left = f ? (size_t)atol(f) << 20 : (size_t)1 << 50;
-    for (int c = ctx ? ctx : GLM_ROOM_MAX; c >= (ctx ? ctx : GLM_ROOM_MIN); c /= 2) {
+    for (int c = ctx ? ctx : most ? most : GLM_ROOM_MAX; c >= (ctx ? ctx : GLM_ROOM_MIN); c /= 2) {
         *needed = (size_t)(1000 + (vision ? 500 : 0) + c/512) << 20; if (*needed + margin <= *left) return c;
         snprintf(err, nerr, "not enough GPU memory for %d tokens: %zu MiB needed, %zu free", c, *needed >> 20, *left >> 20);
     }
     return -1;
+}
+int glm_setup(int line, int fit) { (void)line; (void)fit; return 0; }
+// GLIMMER_FAKE_TAKEN: MiB that other programs took while the model loaded.
+int glm_fit(glm_engine *e, const char *vision, size_t margin, size_t *left, char *err, size_t nerr) {
+    const char *f = getenv("GLIMMER_FAKE_FREE"), *t = getenv("GLIMMER_FAKE_TAKEN"); const long is = (f ? atol(f) : 1L << 30) - (t ? atol(t) : 0);
+    for (;; e->ctx /= 2) {
+        const long m = is - 1000 - (vision || e->eyes ? 500 : 0) - e->ctx/512; *left = m > 0 ? (size_t)m << 20 : 0;
+        if (*left >= margin) return e->ctx;
+        if (e->ctx/2 < GLM_ROOM_MIN) break;
+    }
+    snprintf(err, nerr, "not enough GPU memory: once loaded with %d tokens, %zu MiB left", e->ctx, *left >> 20); return -1;
 }
 void glm_close(glm_engine *e) { if (e) { free(e->g); free(e->r); free(e); } }
 static void say(glm_engine *e) {
@@ -52,6 +63,7 @@ int glm_pass(glm_engine *e, const int *tok, const int *depth, const uint32_t *an
 }
 const glm_cand *glm_cands(const glm_engine *e) { return &e->c; }
 int glm_has_draft(const glm_engine *e) { (void)e; return 0; }
+int glm_feed(glm_engine *e, int pos, const int *acc, int n_acc) { (void)e; (void)pos; (void)acc; (void)n_acc; return -1; }
 int glm_draft(glm_engine *e, int anchor, int pos, const int *acc, int n_acc) { (void)e; (void)anchor; (void)pos; (void)acc; (void)n_acc; return -1; }
 const glm_lattice *glm_lattices(const glm_engine *e) { (void)e; return NULL; }
 int glm_logits(glm_engine *e, int row, float *out) { (void)row; for (int i = 0; i < GLM_VOCAB; i++) out[i] = (float)(i % 97)*0.01f; out[e->c.id[0]] = 200.0f; return 0; }
@@ -72,7 +84,7 @@ static int copy(glm_io *i, int rings, int from, int to, int put) {
 int glm_state_get(glm_io *i, int rings, int from, int to) { return copy(i, rings, from, to, 0); }
 int glm_state_put(glm_io *i, int rings, int from, int to) { return copy(i, rings, from, to, 1); }
 int glm_fingerprint(glm_engine *e, uint64_t out[4]) { (void)e; for (int i = 0; i < 4; i++) out[i] = (uint64_t)i + 1; return 0; }
-int glm_open_vision(glm_engine *e, const char *mmproj, char *err, size_t nerr) { (void)e; (void)mmproj; (void)err; (void)nerr; return 0; }
+int glm_open_vision(glm_engine *e, const char *mmproj, char *err, size_t nerr) { e->eyes = 1; (void)mmproj; (void)err; (void)nerr; return 0; }
 int glm_encode(glm_engine *e, const uint8_t *rgb, int cols, int rows) { (void)e; (void)rgb; (void)cols; (void)rows; return 0; }
 int glm_image_rows(glm_engine *e, float *out) { (void)e; (void)out; return -1; }
 int glm_prefill_image(glm_engine *e, int pos) { (void)pos; e->at = 0; say(e); return 0; }

@@ -37,6 +37,7 @@
 /tests/test_glimmer_memory
 /tests/test_glimmer_sample
 /tests/test_glimmer_split
+/tests/test_glimmer_copy
 /tests/test_glimmer_low
 /tests/test_glimmer_card
 /tests/glimmer_fake_server

@@ -65,7 +65,7 @@ struct gl_low_seg { const char *w; float *dst; int npairs, type; };         // p
 // parts: the units in that many shares, whose sums the next kernel adds, dst[part][col][row] (gl_resid).  split: warps that
 // share the units of a pair of tiles, 1 .. 8, their sums are added in the block.  cmax: maxima of the chunks of 64 rows.
 struct gl_low_args { gl_low_seg s[4]; int nseg; const int4 *y; int nunits, parts, split; float *cmax; gl_mats out; };
-template <bool GLU> struct gl_low_mem { uint32_t lut[GLU ? 2 : 1][GL_LUTN]; float up[GLU ? 8*2*GL_CG*4*32 : 4]; };
+template <bool GLU, int NC = GL_TCG> struct gl_low_mem { uint32_t lut[GLU ? 2 : 1][GL_LUTN]; float up[GLU ? 8*2*(NC > GL_TCG ? NC : GL_TCG)*4*32 : 4]; };
 
 // sum += 32 rows x nu units.  row: bytes from a tile to the next one.
 template <int TY, int NC>
@@ -132,7 +132,7 @@ static __device__ __forceinline__ void gl_low_run(float (&sum)[2][NC][4], const 
 template <int NC, bool GLU>
 static __global__ void __launch_bounds__(256, 1) gl_low_few(const gl_low_args a) {
     extern __shared__ __align__(16) char smem[];
-    gl_low_mem<GLU> &M = *(gl_low_mem<GLU> *)smem;
+    gl_low_mem<GLU, NC> &M = *(gl_low_mem<GLU, NC> *)smem;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3;
     const int nslots = 8/a.split, slot = warp % nslots, share = warp/nslots;
     int pair = blockIdx.x*nslots, sg = 0, part = 0;             // pairs of the block: of one matrix, they come by 8

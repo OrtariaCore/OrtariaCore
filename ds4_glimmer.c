@@ -1,6 +1,7 @@
 #include "ds4_glimmer.h"
 #include "ds4_glimmer_guide.h"
 #include "cuda/qwen4/suffix.h"
+#include "ds4_glimmer_copy.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -282,6 +283,8 @@ built:
 struct glm_seen { const int *text; qwen4_suffix known; };
 struct glm_seen *glm_seen_new(const int *text) { struct glm_seen *s = calloc(1, sizeof(*s)); if (s) s->text = text; return s; }
 void glm_seen_free(struct glm_seen *s) { if (s) { qs_free(&s->known); free(s); } }
+struct glm_copy *glm_copy_new(const int *text, int ctx) { struct glm_copy *c = calloc(1, sizeof(*c)); if (c) { c->text = text; c->ctx = ctx; } return c; }
+void glm_copy_free(struct glm_copy *c) { if (c) { glc_free(c); free(c); } }
 void glm_tree_follow(glm_tree *t, const int *path, int n, float first, float next) {
     struct { int tok, parent, depth, kids; float lp; bool on; } nd[GLM_ROWS];
     const int rows = t->n; int cur = 0; float lp = 0.0f; bool changed = false;
@@ -379,10 +382,63 @@ int glm_gen_start_guided(glm_gen *g, glm_engine *e, const int *tok, int n, int k
     return g->anchor;
 }
 
-int glm_gen_step(glm_gen *g, int out[GLM_BLOCK], int (*is_end)(int)) {
+// The draws of the rows of a pass, from row 0 on while the next one was proposed.  parent: null for a line.
+static int walk(glm_gen *g, int out[GLM_LINE], int (*is_end)(int), const int *tok, const int *parent, int rows) {
+    int n = 0, row = 0;
+    g->n_acc = 0;
+    for (;;) {
+        g->acc[g->n_acc++] = row;
+        const int k = sample_row(g, row);
+        if (k < 0) { g->n_acc = 0; return k; }                          // everything before pos is committed
+        g->step++;
+        out[n++] = g->anchor = k;
+        if (g->guide) g->state = glg_next(g->guide, g->state, k);
+        if (is_end && is_end(k)) break;
+        int c = row + 1;
+        if (!parent) { if (c < rows && tok[c] != k) c = rows; }
+        else while (c < rows && !(parent[c] == row && tok[c] == k)) c++;
+        if (c >= rows) break;
+        row = c;
+    }
+    g->pos += g->n_acc;
+    g->passes++; g->accepted += n;
+    return n;
+}
+// A pass over the anchor and the GLM_LINE - 1 tokens that followed the same words before, or 0: nothing worth a line.  Each token
+// is drawn as in a tree, from the logits of its row and with the noise of its number, so a wrong guess only costs time.
+static int copy_step(glm_gen *g, int out[GLM_LINE], int (*is_end)(int)) {
+    struct glm_copy *const c = g->copy; const double t0 = ms_now();
+    if (g->guide || g->pos + GLM_LINE > c->ctx || !glc_know(c, g->pos, !g->need)) return 0;
+    if (!g->need) g->need = GLC_LEAST;
+    int at = 0; if (glc_find(c, g->pos, g->anchor, &at) < g->need) return 0;
+    int tok[GLM_LINE], depth[GLM_LINE]; uint32_t anc[GLM_LINE];
+    for (int i = 0; i < GLM_LINE; i++) {                               // past the end of the text the passage goes round
+        const int from = at + i - 1;
+        tok[i] = !i ? g->anchor : from < g->pos ? c->tok[from] : tok[from - g->pos];
+        depth[i] = i; anc[i] = (2u << i) - 1;
+    }
+    if (g->n_acc && glm_feed(g->e, g->pos, g->acc, g->n_acc)) return -1;       // the draft still reads all that is written
+    const double t1 = ms_now();
+    if (glm_pass(g->e, tok, depth, anc, GLM_LINE, g->pos, g->acc, g->n_acc)) return -1;
+    const double t2 = ms_now();
+    const int n = walk(g, out, is_end, tok, NULL, GLM_LINE);
+    if (n > 0) { g->lines++; g->copied += n; if (!(is_end && is_end(out[n - 1]))) g->need = glm_copy_kept(g->need, n); }
+    g->ms_draft += t1 - t0; g->ms_pass += t2 - t1; g->ms_walk += ms_now() - t2;
+    return n;
+}
+
+int glm_gen_step(glm_gen *g, int out[GLM_LINE], int (*is_end)(int)) {
     glm_tree t; glm_pace *pace = NULL;
     const double t0 = ms_now();
-    const int draft = glm_has_draft(g->e);
+    const int draft = glm_has_draft(g->e); bool fed = false;
+    if (g->copy && draft) {
+        const int n = copy_step(g, out, is_end);
+        if (n) return n;
+        if (g->n_acc > GLM_BLOCK) {                                     // more than a draft injects
+            if (glm_feed(g->e, g->pos, g->acc, g->n_acc)) return -1;
+            fed = true;
+        }
+    }
     // Far into the context the attention over everything read takes most of a pass, and in proportion to its rows.  ms on
     // an RTX 3090, 100K to 1M tokens; only their ratios count.  The same on every card and at every start: the rows of a pass
     // change the rounding of the next ones, so a seed would not give the same text with costs measured at each start.
@@ -390,7 +446,7 @@ int glm_gen_step(glm_gen *g, int out[GLM_BLOCK], int (*is_end)(int)) {
         pace = &g->pace;
         for (int i = 0; i < GLM_ROWS/8; i++) pace->cost[i] = 20.8f + (float)(8*i + 8)*(0.1f + 3.56e-6f*(float)g->pos);
     }
-    if (draft && glm_draft(g->e, g->anchor, g->pos, g->acc, g->n_acc)) return -1;
+    if (draft && glm_draft(g->e, g->anchor, g->pos, g->acc, fed ? 0 : g->n_acc)) return -1;
     const double t1 = ms_now();
     if (g->guide) g->state = glg_trim(g->guide, g->state);
     if (draft) glm_tree_build(&t, g->anchor, glm_lattices(g->e), &g->smp, g->step, GLM_ROWS - 1, pace, g->guide, g->state);
@@ -404,24 +460,9 @@ int glm_gen_step(glm_gen *g, int out[GLM_BLOCK], int (*is_end)(int)) {
     const double t2 = ms_now();
     if (glm_pass(g->e, t.tok, t.depth, t.anc, t.n, g->pos, g->acc, g->n_acc)) return -1;
     const double t3 = ms_now();
-    int n = 0, row = 0;
-    g->n_acc = 0;
-    for (;;) {
-        g->acc[g->n_acc++] = row;
-        const int k = sample_row(g, row);
-        if (k < 0) { g->n_acc = 0; return k; }                          // everything before pos is committed
-        g->step++;
-        out[n++] = g->anchor = k;
-        if (g->guide) g->state = glg_next(g->guide, g->state, k);
-        if (is_end && is_end(k)) break;
-        int c = row + 1;
-        while (c < t.n && !(t.parent[c] == row && t.tok[c] == k)) c++;
-        if (c >= t.n) break;
-        row = c;
-    }
+    const int n = walk(g, out, is_end, t.tok, t.parent, t.n);
+    if (n < 0) return n;
     if (match) qs_note(&g->seen->known, match, out[0] == path[0]);
-    g->pos += g->n_acc;
-    g->passes++; g->accepted += n;
     g->ms_draft += t1 - t0; g->ms_tree += t2 - t1; g->ms_pass += t3 - t2; g->ms_walk += ms_now() - t3;
     return n;
 }
