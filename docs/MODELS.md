@@ -341,7 +341,8 @@ again once the model is loaded and every kernel has run. When less than the marg
 an automatic context is made shorter, by the same steps, and the server says from what
 to what; when 32,768 tokens do not leave the margin either, it gives the figures and
 stops. A context you asked for (`-c N`) is never changed: the server only warns. The
-launcher for Windows passes `-c auto:N` when it picks the context itself.
+launcher for Windows passes `-c auto:N` when it picks the context itself, and there
+`ds4-server` without `-c` does as with `-c auto`.
 `DS4_GLIMMER_VRAM_RECHECK=1` does the same on Linux, `0` turns it off. This was tried on
 Linux with another program taking the memory, not on Windows with a real card.
 

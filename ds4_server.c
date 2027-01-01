@@ -16442,6 +16442,10 @@ int main(int argc, char **argv) {
                             "--batched-session and the GPU placement options do not apply\n");
             return 2;
         }
+#ifdef _WIN32
+        /* Nobody asked for a context: the largest that the memory leaves, which may also be looked at again once loaded. */
+        if (!cfg.ctx_given) cfg.ctx_auto = true;
+#endif
         const glm_server_opts glm = {
             .model = cfg.engine.model_path, .draft = cfg.engine.mtp_path, .vision = cfg.engine.vision_path, .host = cfg.host, .name = cfg.model_name, .cache = cfg.kv_disk_dir, .port = cfg.port,
             .ctx = cfg.ctx_auto ? 0 : cfg.ctx_given ? cfg.ctx_size : GLM_CTX_MAX, .ctx_most = cfg.ctx_most, .margin = cfg.vram_margin_mb < 0 ? GLM_MARGIN : cfg.vram_margin_mb, .max_tokens = cfg.default_tokens, .cache_mib = cfg.kv_disk_space_mb ? (long)cfg.kv_disk_space_mb : 32768, .cors = cfg.enable_cors, .stop = &g_stop_requested,
