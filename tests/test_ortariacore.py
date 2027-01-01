@@ -180,7 +180,7 @@ def linux(b, image):
     shutil.copy(ROOT + "/os/models.txt", b.tmp + "/models.txt")
     def one(case):
         name, env, script = case
-        text = f"U={b.url}\n" + "".join(f'export {k}="{v}"\n' for k, v in env.items()) + pre + script + "\necho OK\n"
+        text = f"U={b.url}\nexport RAM_TOTAL_MIB=32600\n" + "".join(f'export {k}="{v}"\n' for k, v in env.items()) + pre + script + "\necho OK\n"
         if image:
             cmd = ["docker", "run", "--rm", "--network", "host", "-v", b.tmp + ":/t:ro", "-e", "HOME=/root", "-e", "LC_ALL=", "-e", "PATH=/t/bin:/usr/bin:/bin", image, "bash", "-c", text]
             r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=300)
