@@ -4,11 +4,13 @@ VERSION DE TEST : le moteur démarre sous Windows, mais il n'a encore jamais tou
 Il faut une GeForce RTX 3000, 4000 ou 5000 et le pilote NVIDIA 580 ou plus.  Rien d'autre à installer.
 
 Dans une console ouverte dans ce dossier (clic droit, « Ouvrir dans le Terminal ») :
+  .\ortariacore               ouvre les écrans : votre ordinateur, le modèle conseillé, téléchargement, démarrage, mémoire à libérer
   .\ortariacore doctor        vérifie la carte, le pilote et le moteur
   .\ortariacore get qwen4     télécharge un modèle (aussi : nemochonk, glimmer)
   .\ortariacore run qwen4     le lance ; Ctrl+C l'arrête
+  .\ortariacore help          les autres commandes
 L'adresse à donner à vos programmes : http://127.0.0.1:8080/v1
-Avant de lancer, fermez les jeux et ce qui se sert de la carte.  Pour désinstaller ce dossier : effacez-le.
+Avant de lancer, fermez les jeux et ce qui se sert de la carte ; .\ortariacore memory montre ce que chacun prend.  Pour désinstaller ce dossier : effacez-le.
 
 Réglages, dans la console avant de lancer (cmd : set NOM=valeur ; PowerShell : $env:NOM='valeur') :
   DS4_WIN_VRAM_RESERVE_MIB   mémoire de la carte laissée à l'écran, 512 par défaut
@@ -22,5 +24,5 @@ Pas dans cette version : l'agent (ds4-agent), le calcul réparti entre plusieurs
 ----
 OrtariaCore for Windows 11.  TEST VERSION: the engine starts on Windows, but it has never run on a real graphics card there.
 A GeForce RTX 3000, 4000 or 5000 and the NVIDIA driver 580 or newer are needed, nothing else.  In a console opened in this folder:
-  .\ortariacore doctor, then .\ortariacore get qwen4, then .\ortariacore run qwen4.  Address: http://127.0.0.1:8080/v1
-Guide: https://github.com/OrtariaCore/OrtariaCore
+  .\ortariacore opens the screens.  Or: .\ortariacore doctor, then .\ortariacore get qwen4, then .\ortariacore run qwen4.  Address: http://127.0.0.1:8080/v1
+What ortariacore is made with, and its licences: LICENSES.txt.  Guide: https://github.com/OrtariaCore/OrtariaCore

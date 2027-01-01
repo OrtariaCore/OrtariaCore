@@ -1929,6 +1929,12 @@ test-os: tests/test_os
 	./tests/test_os
 test-launch:
 	python3 tests/test_launch.py --cases 300
+# The program ortariacore (cli/) and its installers: no card, no model, no network
+.PHONY: test-ortariacore
+test-ortariacore:
+	cd cli && cargo test --locked
+	python3 tests/test_cli.py
+	python3 tests/test_ortariacore.py
 test-windows:
 	python3 tests/test_windows.py
 	python3 tests/test_launch.py --wine --cases 300

@@ -9,6 +9,11 @@
 #define MAIN command
 static int command(int argc, char **argv);
 #include "launch.c"
+#ifdef IN_RUST
+void ortaria_starting(const char *model, const char *version, const char *port);      /* `status` and `stop` will know this server */
+#else
+static void ortaria_starting(const char *model, const char *version, const char *port) { (void)model; (void)version; (void)port; }
+#endif
 #ifdef _WIN32
 #include <direct.h>
 #else
@@ -20,7 +25,7 @@ static int command(int argc, char **argv);
 #define DRIVER_MIN 580
 #define CUDA_MIN 806             /* RTX 3000: the oldest chip that the engine is compiled for */
 #ifndef VERSION
-#define VERSION "1.2.1"
+#define VERSION "1.2.2"
 #endif
 
 /* ---- files ---- */
@@ -326,7 +331,7 @@ static int start_model(int which, int argc, char **argv) {
         for (int k = 0; v < 0 && versions[which][k]; ++k) any |= there(which, versions[which][k]);
         if (!any) return fail(T("%s n'est pas là, ou pas en entier.  D'abord : ortariacore get %s", "%s is not there, or not whole.  First: ortariacore get %s"), titles[which], v >= 0 ? hint(which, versions[which][v]) : programs[which]);
         if (v >= 0) t = try_version(&f, which, versions[which][v], NULL, 0, word[1], word[2]);
-        else (void)best(&f, which, 1, word[1], word[2], &t);
+        else v = best(&f, which, 1, word[1], word[2], &t);
     }
     if (t.p.said) fprintf(stderr, "%s\n", t.p.said);
     if (!t.ok) return fail("%s", t.p.refused);
@@ -341,6 +346,8 @@ static int start_model(int which, int argc, char **argv) {
     if (print) { for (size_t i = 0; i < t.p.args.n; ++i) printf("%s%s", i ? " " : "", t.p.args.v[i]); printf("\n"); return 0; }
     const char *port = word[1] ? word[1] : "8080";
     fprintf(stderr, T("Le modèle se charge, une minute environ.  Adresse pour vos programmes : http://127.0.0.1:%s/v1   Ctrl+C : arrêter.\n", "The model is loading, about a minute.  Address for your programs: http://127.0.0.1:%s/v1   Ctrl+C: stop.\n"), port);
+    fflush(stderr);
+    ortaria_starting(programs[which], v >= 0 ? versions[which][v] : "", port);
     return start(&t.p);
 }
 
@@ -419,6 +426,26 @@ static void leave_path(void) {                                               /* 
     SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"Environment", SMTO_ABORTIFHUNG, 2000, NULL);
 }
 #endif
+static void forget_all(void) {                                               /* what the program in cli/ keeps beside the engine: its settings, its state, its logs */
+    static const char *const files[] = {"config.json", "run.json", "performance.json", "lock", "update.json"}, *const folders[] = {"conversations", "logs", ".new", ".before"};
+    for (size_t i = 0; i < sizeof(files) / sizeof(*files); ++i) (void)erase(in(root, files[i]));
+    for (size_t i = 0; i < sizeof(folders) / sizeof(*folders); ++i) if (folder_there(in(root, folders[i]))) (void)erase_all(in(root, folders[i]));
+    /* The file that tells the application where we are: only when it speaks of this installation. */
+#ifdef _WIN32
+    const char *const top = value(&own_env, "APPDATA");
+    const char *const dir = top ? in(top, "OrtariaCore") : NULL;
+#else
+    const char *const top = value(&own_env, "XDG_CONFIG_HOME"), *const home = value(&own_env, "HOME");
+    const char *const dir = top && *top == '/' ? in(top, "ortariacore") : home ? in(in(home, ".config"), "ortariacore") : NULL;
+#endif
+    char line[4096] = "";
+    FILE *const f = dir ? open_file(in(dir, "location"), "rb") : NULL;
+    if (!f) return;
+    if (!fgets(line, sizeof(line), f)) *line = 0;
+    fclose(f);
+    line[strcspn(line, "\r\n")] = 0;
+    if (!strcmp(line, root)) { (void)erase(in(dir, "location")); (void)erase_empty(dir); }
+}
 static int uninstall(int argc, char **argv) {
     int yes = 0, drop = -1;
     for (int i = 0; i < argc; ++i) {
@@ -440,7 +467,7 @@ static int uninstall(int argc, char **argv) {
         }
         (void)erase_empty(models);
     } else if (size > 0) printf(T("Les modèles restent dans %s\n", "The models stay in %s\n"), models);
-    if (folder_there(in(root, "conversations"))) (void)erase_all(in(root, "conversations"));     /* the long ones that Glimmer keeps to read them faster */
+    forget_all();
 #ifdef _WIN32
     leave_path();
     (void)erase(in(root, ".ortariacore"));

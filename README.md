@@ -4,7 +4,7 @@
 
 OrtariaCore is the engine only. **Ortaria**, a separate application to chat with these models, is coming.
 
-## Install in three steps
+## Install in two steps
 
 You need a GeForce RTX 3000, 4000 or 5000 with 8 GB or more, and the NVIDIA driver 580 or newer. Nothing else to install, and no administrator rights.
 
@@ -24,7 +24,23 @@ irm https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install.
 
 It checks your card and your driver first, and says what is missing. **Windows is a test version: the engine starts there, but it has never run on a real graphics card under Windows.** The files are not signed.
 
-### 2. Get a model
+### 2. Open OrtariaCore
+
+The installation ends by offering it. Later, in any terminal:
+
+```bash
+ortariacore
+```
+
+It shows your computer and the model that suits it, and says why. Press Enter to download it, then it starts and answers a first question. The other models say "possible", "possible once memory is freed" (and how much is missing), or why they cannot run. A speed is shown only if it was measured on your card.
+
+If memory is short, it lists your open applications and what closing each one would give back. You choose; it asks them to close, as their own cross would, and measures again. Nothing is ever closed by force, nor without your agreement.
+
+You can leave it: the model keeps running. Open `ortariacore` again to stop it, or type `ortariacore stop`.
+
+### Or with two commands
+
+Get a model:
 
 ```bash
 ortariacore get qwen4
@@ -36,19 +52,25 @@ ortariacore get qwen4
 | `glimmer` | our first advice from 12 GB on, images | 12 GB and more | 16 GB | 12.4 to 19.2 GB |
 | `nemochonk` | the largest of the three | 8 GB and more | 32 GB | 30.6 or 36.5 GB |
 
-It takes the version for your card and your RAM, and checks the files. If it is cut, run the same command again: it goes on from where it was.
+It takes the version for your card and your RAM, and checks the files. If it is cut, run the same command again: it goes on from where it was. Without a name, `ortariacore get` shows the advice and asks before it downloads.
 
-### 3. Start it
+Start it:
 
 ```bash
 ortariacore run qwen4
 ```
 
-The model takes about a minute to load. Leave this window open: Ctrl+C stops the engine and gives all its memory back.
+The model takes about a minute to load. Leave this window open: Ctrl+C stops the engine and gives all its memory back. To start it without keeping a window: `ortariacore start qwen4`, then `ortariacore stop`.
 
 ## A first question
 
 In another terminal, once the model is loaded:
+
+```bash
+ortariacore ask "Hello! Who are you?"
+```
+
+Or as your programs do:
 
 ```bash
 curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
@@ -78,6 +100,14 @@ Any program that speaks to an OpenAI API can use the engine. Give it:
 
 | Command | What it does |
 |---|---|
+| `ortariacore` | opens the screens: your computer, the advised model, download, start, stop, memory, settings |
+| `ortariacore recommend` | the model that suits your computer, why, and what the others lack |
+| `ortariacore memory [--close ID]` | what is needed, what is free, your open applications; asks those you name to close |
+| `ortariacore perf on`, `off` | performance mode: more memory for the model, no sleep during an answer |
+| `ortariacore start [model]`, `stop`, `status` | starts it without keeping a window, stops it, gives its state and its address |
+| `ortariacore ask "…"` | one question, to check that it answers |
+| `ortariacore logs`, `config`, `remove <model>` | the log of the engine, the settings, deletes a model |
+| `ortariacore update` | looks for a new version, and installs it if you agree |
 | `ortariacore get <model> [version]` | downloads a model: `qwen4`, `glimmer [24, 16 or 12]`, `nemochonk [normal or compact]` |
 | `ortariacore run <model> [port] [context]` | starts it, on port 8080 unless you give another |
 | `ortariacore run <model> --print` | only shows what it would start |
@@ -85,7 +115,7 @@ Any program that speaks to an OpenAI API can use the engine. Give it:
 | `ortariacore doctor` | checks the card, the driver, the engine and the disk |
 | `ortariacore uninstall` | removes it, and asks what to do with the models |
 
-Options of the engine itself go after `--`, as in `ortariacore run qwen4 -- --cors`.
+`ortariacore help` has them all. Options of the engine itself go after `--`, as in `ortariacore run qwen4 -- --cors`. For another program, add `--json`: [the format](docs/APP.md). Without a terminal, nothing is downloaded or closed unless the command says so.
 
 ## NemoChonk and the RAM
 
@@ -105,7 +135,7 @@ If other programs take the RAM while the model loads, the engine gives up its op
 
 ## Update
 
-Run the line of step 1 again. The models stay.
+`ortariacore update`. It checks the file, asks before stopping a model that runs, and takes the version before back if the new one does not start it. From 1.2.1, run the line of step 1 again. The models stay, and nothing is downloaded twice.
 
 ## Uninstall
 
@@ -123,7 +153,7 @@ Start with `ortariacore doctor`: it shows what is missing.
 |---|---|
 | "No NVIDIA card answers" | Install the [NVIDIA driver](https://www.nvidia.com/drivers), 580 or newer, then restart. On Ubuntu: `sudo ubuntu-drivers install` |
 | "ortariacore: command not found" | Open a new terminal. On Linux, the command is `~/.local/bin/ortariacore` |
-| "MiB free on the card: … needed" | Close games, browsers and other AI programs, then try again |
+| "MiB free on the card: … needed" | `ortariacore memory` shows what to close. Close games, browsers and other AI programs, then try again |
 | "ram_short", or "not enough RAM" | Close some programs. For NemoChonk: `ortariacore get nemochonk compact` |
 | The download stops | Run the same command again |
 | Another program uses port 8080 | `ortariacore run qwen4 8081` |

@@ -72,7 +72,7 @@
         if (-not (Test-Path -LiteralPath (Join-Path $fresh 'ortariacore.exe'))) { throw (Pick "Archive incompl\u00e8te : rien n'est install\u00e9." 'The archive is not whole: nothing is installed.') }
         if (Test-Path -LiteralPath $dir) {
             # moved first: Windows refuses at once, with everything still there, when the engine runs
-            try { Move-Item -LiteralPath $dir -Destination (Join-Path $new 'old') } catch { throw (Pick "OrtariaCore est en marche : arr\u00eatez-le (Ctrl+C), puis relancez cette commande." 'OrtariaCore is running: stop it (Ctrl+C), then run this command again.') }
+            try { Move-Item -LiteralPath $dir -Destination (Join-Path $new 'old') } catch { throw (Pick "OrtariaCore est en marche : arr\u00eatez-le (ortariacore stop, ou Ctrl+C), puis relancez cette commande." 'OrtariaCore is running: stop it (ortariacore stop, or Ctrl+C), then run this command again.') }
         }
         Move-Item -LiteralPath $fresh -Destination $dir
         Drop $zip
@@ -90,7 +90,20 @@
     }
     if (($env:Path -split [IO.Path]::PathSeparator) -notcontains $dir) { $env:Path = $env:Path + [IO.Path]::PathSeparator + $dir }
     Say "OrtariaCore @VERSION@ est install\u00e9 dans {0}" 'OrtariaCore @VERSION@ is installed in {0}' @($base)
-    Say 'Ensuite, par exemple :' 'Then, for example:'
-    Write-Host '  ortariacore get qwen4'
-    Write-Host '  ortariacore run qwen4'
+    # Where it is, for the programs that look for it.
+    if ($env:APPDATA) {
+        try {
+            $conf = Join-Path $env:APPDATA 'OrtariaCore'
+            New-Item -ItemType Directory -Force -Path $conf | Out-Null
+            [IO.File]::WriteAllText((Join-Path $conf 'location'), $base + "`n")      # UTF-8, without a mark at its beginning
+        } catch { }
+    }
+    Say "Ensuite : ortariacore    il conseille un mod\u00e8le pour votre ordinateur, le t\u00e9l\u00e9charge et le d\u00e9marre." 'Then: ortariacore    it advises a model for your computer, downloads it and starts it.'
+    Say 'Ou, en deux commandes : ortariacore get qwen4, puis ortariacore run qwen4' 'Or, in two commands: ortariacore get qwen4, then ortariacore run qwen4'
+    # Only when somebody is there to answer.
+    if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+        try { $yes = Read-Host (Pick 'Ouvrir OrtariaCore maintenant ? (o/n)' 'Open OrtariaCore now? (y/n)') } catch { $yes = '' }
+        # Waits for the screen itself, not for the model that it may leave running (-Wait would).
+        if ($yes -match '^[oOyY]') { (Start-Process -NoNewWindow -PassThru -FilePath (Join-Path $dir 'ortariacore.exe')).WaitForExit() }
+    }
 }

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "release that holds the installers"
+        description: "release that holds the archives and the installers"
         required: true
 permissions:
   contents: read
@@ -16,32 +16,62 @@ jobs:
       matrix:
         shell: [powershell, pwsh]
     steps:
-      - name: Terminal and window, one command each
+      - name: The line of the README, then the commands, without a card
         shell: pwsh
         env:
           TAG: ${{ inputs.tag }}
           SH: ${{ matrix.shell }}
-          ORTARIA_NO_START: "1"
+          ORTARIACORE_NO_CHECK: "1"
+          ORTARIA_LANG: en
         run: |
           $base = "https://github.com/OrtariaCore/OrtariaCore/releases/download/$env:TAG"
-          $dir = Join-Path $env:LOCALAPPDATA 'Programs\OrtariaCore'
-          foreach ($n in 'install', 'install-app') {
-            Write-Host "== $n"
-            & $env:SH -NoProfile -Command "irm $base/$n.ps1 | iex; ortaria version"
-            if ($LASTEXITCODE) { exit 1 }
-          }
-          Get-ChildItem $dir | Format-Table Name, Length
-          foreach ($f in 'ortaria.exe', 'ortaria-app.exe') { if (-not (Test-Path (Join-Path $dir $f))) { Write-Host "$f missing"; exit 1 } }
-          Get-ChildItem (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs') -Filter 'OrtariaCore*' | Format-Table Name
-          if ([Environment]::GetEnvironmentVariable('Path', 'User') -notlike "*$dir*") { Write-Host 'not in the PATH'; exit 1 }
-          Write-Host '== doctor'
-          & "$dir\ortaria.exe" doctor
-          Write-Host '== window program stays open'
-          $p = Start-Process "$dir\ortaria-app.exe" -PassThru
-          Start-Sleep 12
-          if ($p.HasExited) { Write-Host "ortaria-app stopped, code $($p.ExitCode)" } else { Write-Host 'ortaria-app runs'; Stop-Process $p -Force }
-          Write-Host '== uninstall'
-          & "$dir\ortaria.exe" uninstall --yes
+          $dir = Join-Path $env:LOCALAPPDATA 'OrtariaCore'
+          $exe = Join-Path $dir 'ortaria-moteur\ortariacore.exe'
+          $where = Join-Path $env:APPDATA 'OrtariaCore\location'
+          function Bad($s) { Write-Host "BAD: $s"; exit 1 }
+          & $env:SH -NoProfile -Command "irm $base/install.ps1 | iex; ortariacore version"
+          if ($LASTEXITCODE) { Bad 'install' }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -notlike "*$dir\ortaria-moteur*") { Bad 'not in the PATH' }
+          if ([IO.File]::ReadAllText($where).Trim() -ne $dir) { Bad 'location' }
+          $v = & $exe version --json | ConvertFrom-Json
+          if (-not $v.installed -or -not $v.engine_ready -or $v.format -ne 1) { Bad 'version --json' }
+          & $exe recommend
+          $r = & $exe recommend --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 9 -or $r.best -or -not $r.pc.problem) { Bad 'recommend without a card' }
+          # a card that is described: what fits is asked to the launcher of this program
+          $env:ORTARIA_SIMULATE = 'name=RTX_5070_Ti total=16303 free=15825 ram=17920 ram_total=32600 disk=400 driver=600.1 compute=12.0 windows=1'
+          $r = & $exe recommend --json | ConvertFrom-Json
+          if ($LASTEXITCODE -or $r.best.id -ne 'glimmer-16') { Bad 'recommend with a card' }
+          & $exe memory glimmer-16
+          if ($LASTEXITCODE) { Bad 'memory' }
+          Remove-Item Env:ORTARIA_SIMULATE
+          & $exe get
+          if ($LASTEXITCODE -eq 0) { Bad 'get without a model and without --yes' }
+          & $exe status
+          if ($LASTEXITCODE -ne 3) { Bad 'status' }
+          & $exe uninstall --yes --delete-models
           Start-Sleep 8
-          if (Test-Path (Join-Path $dir 'ortaria.exe')) { Write-Host 'still there'; exit 1 }
+          if (Test-Path $exe) { Bad 'still there' }
+          if (Test-Path $where) { Bad 'location still there' }
           Write-Host 'ALL GOOD'
+          exit 0
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: The line of the README, then the commands, without a card
+        env:
+          TAG: ${{ inputs.tag }}
+          ORTARIACORE_NO_CHECK: "1"
+          ORTARIA_LANG: en
+        run: |
+          set -eux
+          curl -fsSL "https://github.com/OrtariaCore/OrtariaCore/releases/download/$TAG/install.sh" | sh
+          exe=$HOME/.local/bin/ortariacore
+          [ "$(cat "$HOME/.config/ortariacore/location")" = "$HOME/.local/share/ortariacore" ]
+          $exe version --json | grep -q '"engine_ready":true'
+          $exe recommend --json > r.json && exit 1 || [ $? = 9 ]
+          ORTARIA_SIMULATE='name=RTX_5070_Ti total=16303 free=15825 ram=17920 ram_total=32600 disk=400 driver=600.1 compute=12.0' $exe recommend --json | python3 -c 'import json, sys; assert json.load(sys.stdin)["best"]["id"] == "glimmer-16"'
+          $exe get && exit 1 || true
+          $exe uninstall --yes --delete-models
+          [ ! -e "$HOME/.local/share/ortariacore" ] && [ ! -e "$HOME/.config/ortariacore" ]

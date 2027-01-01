@@ -805,7 +805,19 @@ static int run(int argc, char **argv) {
 #ifndef MAIN
 #define MAIN run
 #endif
+#ifdef IN_RUST                           /* cli/ has the main of the program: see cli/src/base/native.rs */
 #ifdef _WIN32
+#define ENTER const UINT page = GetConsoleOutputCP(); SetConsoleOutputCP(CP_UTF8)
+#define LEAVE if (page) SetConsoleOutputCP(page)
+#else
+#define ENTER (void)system_french
+#define LEAVE (void)own_window
+#endif
+int ortaria_command(int argc, char **argv, int fr);
+int ortaria_launch(int argc, char **argv, int fr);
+int ortaria_command(int argc, char **argv, int fr) { ENTER; french = fr; const int code = MAIN(argc, argv); fflush(NULL); LEAVE; return code; }
+int ortaria_launch(int argc, char **argv, int fr) { ENTER; french = fr; (void)speak; const int code = run(argc, argv); fflush(NULL); LEAVE; return code; }
+#elif defined(_WIN32)
 int main(void) {
     int argc = 0;
     wchar_t **const w = CommandLineToArgvW(GetCommandLineW(), &argc);

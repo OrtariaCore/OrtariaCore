@@ -172,3 +172,4 @@ tests/test_m5_half
 /tests/test_m5_load
 /tests/test_m5_load_stubs.o.c
 /tests/test_glimmer_ram
+/cli/target

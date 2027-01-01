@@ -6,7 +6,7 @@ that cuts each first download in the middle, a false nvidia-smi and a false ds4-
   tests/test_ortariacore.py --docker IMAGE       in a new container of that image, which has curl
   tests/test_ortariacore.py --powershell IMAGE   install.ps1 with the pwsh of that image (not the 5.1 of Windows)
   tests/test_ortariacore.py --wine               ortariacore.exe under wine, with a false curl.exe"""
-import argparse, hashlib, http.server, os, re, shutil, subprocess, sys, tempfile, threading, time
+import argparse, fcntl, hashlib, http.server, os, pty, re, select, shutil, struct, subprocess, sys, tempfile, termios, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -70,7 +70,7 @@ class Bench:
         self.write(lin + "/lib/libfalse.so", "x")
         cc = lambda out, text: subprocess.run(["x86_64-w64-mingw32-gcc", "-O1", "-static", "-x", "c", "-", "-o", out], input=text.encode(), check=True)
         cc(win + "/ds4-server.exe", SERVER); self.write(win + "/ortaria.exe", "old")
-        subprocess.run([ROOT + "/paquets-121.sh", lin, win], check=True)
+        subprocess.run([ROOT + "/paquets.sh", lin, win], check=True)
         assert not os.path.exists(win + "/ortaria.exe")
         rows = []                                          # the same names and versions, small
         for r in open(ROOT + "/os/models.txt", encoding="utf-8"):
@@ -87,7 +87,7 @@ class Bench:
             if out == L: subprocess.run(["tar", "-C", stage, "-czf", f"{self.site}/{L}", "ortaria-moteur"], check=True)
             else: shutil.make_archive(f"{self.site}/{Z}"[:-4], "zip", stage, "ortaria-moteur")
             shutil.rmtree(stage)
-        subprocess.run([ROOT + "/paquets-121.sh", self.site], check=True)
+        subprocess.run([ROOT + "/paquets.sh", self.site], check=True)
         Site.top = self.site
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -110,7 +110,8 @@ def scenarios(b):
         ("wrong archive", {"FAKE_CARD": GOOD, "ORTARIACORE_DOWNLOAD": "$U/bad"}, f'o=$({line} 2>&1) && no "code 0"; has "$o" "not the right one" text; [ ! -e {root}/ortaria-moteur ] || no installed'),
         ("all of it", {"FAKE_CARD": GOOD, "ORTARIACORE_DOWNLOAD": "$U/cut", "ORTARIACORE_HOST": "$U/cut", "RAM_FREE_MIB": "17500"}, f'''
 touch "$HOME/.bashrc"; {line} > $HOME/o1 2>&1 || {line} > $HOME/o1 2>&1 || no "install: $(cat $HOME/o1)"      # the first is cut
-has "$(cat $HOME/o1)" "is installed in" install
+has "$(cat $HOME/o1)" "is installed in" install; has "$(cat $HOME/o1)" "advises a model" ending; case "$(cat $HOME/o1)" in *"Open OrtariaCore now"*) no "a question without a terminal" ;; esac
+[ "$(cat $HOME/.config/ortariacore/location)" = {root} ] || no "where it is"; [ -s {root}/ortaria-moteur/LICENSES.txt ] || no licences
 O=$HOME/.local/bin/ortariacore; [ -x $O ] || no command
 grep -q "# ortariacore" $HOME/.bashrc || no "PATH in bashrc"
 [ "$(bash -ic 'command -v ortariacore' 2>/dev/null)" = $O ] || no "not found in a new terminal"
@@ -131,11 +132,11 @@ echo mine > {root}/models/qwen4/mine.txt
 o=$(printf 'y\\nn\\n' | $O uninstall 2>&1); has "$o" "models stay" keep; [ ! -e $O ] || no "still there"; [ ! -e {root}/ortaria-moteur ] || no "engine still there"; [ -e {root}/models/qwen4/dflash2.safetensors ] || no "models lost"
 {line} > /dev/null 2>&1 || no "install again"
 o=$(printf 'y\\ny\\n' | $O uninstall 2>&1); [ ! -e {root}/models/glimmer ] || no "models still there"; [ -e {root}/models/qwen4/mine.txt ] || no "erased what is not ours"
-[ "$(find {root} -type f)" = {root}/models/qwen4/mine.txt ] || no "left: $(find {root} -type f)"'''),
+[ "$(find {root} -type f)" = {root}/models/qwen4/mine.txt ] || no "left: $(find {root} -type f)"; [ ! -e $HOME/.config/ortariacore ] || no "the file that says where it is"'''),
         ("wrong model", {"FAKE_CARD": GOOD, "ORTARIACORE_DOWNLOAD": "$U/site", "ORTARIACORE_HOST": "$U/bad", "LC_ALL": "fr_FR.UTF-8"}, f'''
 {line} > /dev/null 2>&1; O=$HOME/.local/bin/ortariacore; o=$($O get qwen4 2>&1) && no "code 0"; has "$o" "n'est pas le bon" text; [ -z "$(find {root}/models -type f)" ] || no "kept a wrong file"'''),
         ("folder with spaces", {"FAKE_CARD": GOOD, "ORTARIACORE_DOWNLOAD": "$U/site", "ORTARIACORE_HOME": "$HOME/Léo & cie/x", "ORTARIACORE_HOST": "$U/site"}, f'''
-{line} > /dev/null 2>&1; O=$HOME/.local/bin/ortariacore; $O get glimmer 12 > /dev/null 2>&1 || no get; has "$($O run glimmer 12 2>&1)" "Ora-2.5bpw" run; $O uninstall --yes --delete-models > /dev/null || no uninstall; [ ! -e "$HOME/Léo & cie/x" ] || no "left: $(find "$HOME/Léo & cie")"'''),
+{line} > /dev/null 2>&1; O=$HOME/.local/bin/ortariacore; $O get glimmer 12 > /dev/null 2>&1 || no get; has "$($O run glimmer 12 2>&1)" "Ora-2.5bpw" run; [ "$(cat $HOME/.config/ortariacore/location)" = "$HOME/Léo & cie/x" ] || no "where it is"; $O uninstall --yes --delete-models > /dev/null || no uninstall; [ ! -e "$HOME/Léo & cie/x" ] || no "left: $(find "$HOME/Léo & cie")"'''),
         ("folder already used", {"FAKE_CARD": GOOD, "ORTARIACORE_DOWNLOAD": "$U/site", "ORTARIACORE_HOME": "$HOME/mine"}, f'''
 mkdir -p $HOME/mine/conversations; echo mine > $HOME/mine/conversations/a; o=$({line} 2>&1) && no "code 0"; has "$o" "Choose an empty folder" text; [ "$(find $HOME/mine -type f)" = $HOME/mine/conversations/a ] || no "touched it"
 rm -r $HOME/mine/conversations; mkdir $HOME/mine/models; echo mine > $HOME/mine/models/b; {line} > /dev/null 2>&1 || no "models that stayed"; [ -e $HOME/mine/models/b ] || no "models lost"'''),
@@ -151,6 +152,29 @@ o=$($HOME/e/ortariacore get nemochonk 2>&1) && no "code 0"; has "$o" "{want}" ve
     ], pre
 
 
+def offered(b):
+    """`curl | sh` in a terminal: it asks whether to open ortariacore, and opens its screen only if the answer is yes."""
+    res = []
+    for lang, answer, question, want in (("fr", "o", "Ouvrir OrtariaCore maintenant", True), ("en", "n", "Open OrtariaCore now", False)):
+        home = tempfile.mkdtemp(dir=b.tmp); env = {"HOME": home, "PATH": b.bin + ":/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8", "ORTARIA_LANG": lang, "ORTARIA_SIMULATE": "name=RTX_5070_Ti total=16303 free=15825 ram=17920 ram_total=32600 disk=400 driver=600.1 compute=12.0", "FAKE_CARD": GOOD, "ORTARIACORE_DOWNLOAD": b.url + "/site"}
+        pid, fd = pty.fork()
+        if not pid: os.execve("/bin/sh", ["sh", "-c", f"curl -fsSL {b.url}/site/install.sh | sh"], env)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0)); out, end, told, left = b"", time.time() + 20, False, False
+        while time.time() < end:
+            if not select.select([fd], [], [], .1)[0]: continue
+            try: s = os.read(fd, 65536)
+            except OSError: break
+            if not s: break
+            out += s
+            if b"\x1b[6n" in s: os.write(fd, b"\x1b[1;1R")
+            if question.encode() in out and not told: told = True; os.write(fd, answer.encode() + b"\n")
+            if b"RTX 5070 Ti" in out.partition(b"\x1b[?1049h")[2] and not left: left = True; time.sleep(.3); os.write(fd, b"\x03")
+        else: os.kill(pid, 9)
+        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]); opened = b"\x1b[?1049h" in out
+        res.append((f"opens the screen, {lang}, answer {answer}", told and opened == want == left and code == 0, (told, opened, left, code, out[-1500:].decode("utf-8", "replace"))))
+    return res
+
+
 def linux(b, image):
     cases, pre = scenarios(b)
     shutil.copy(ROOT + "/os/models.txt", b.tmp + "/models.txt")
@@ -158,7 +182,7 @@ def linux(b, image):
         name, env, script = case
         text = f"U={b.url}\n" + "".join(f'export {k}="{v}"\n' for k, v in env.items()) + pre + script + "\necho OK\n"
         if image:
-            cmd = ["docker", "run", "--rm", "--network", "host", "-v", b.tmp + ":/t:ro", "-e", "HOME=/root", "-e", "PATH=/t/bin:/usr/bin:/bin", image, "bash", "-c", text]
+            cmd = ["docker", "run", "--rm", "--network", "host", "-v", b.tmp + ":/t:ro", "-e", "HOME=/root", "-e", "LC_ALL=", "-e", "PATH=/t/bin:/usr/bin:/bin", image, "bash", "-c", text]
             r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=300)
         else:
             home = tempfile.mkdtemp(dir=b.tmp)
@@ -167,7 +191,7 @@ def linux(b, image):
         return name, out.strip() == "OK", out
     with ThreadPoolExecutor(4) as pool: r = list(pool.map(one, cases))
     went_on = {p for p, at in Site.seen.get("ranges", []) if at and p.startswith("/cut/")}
-    return r + [("downloads went on from the middle", len(went_on) >= 10, sorted(went_on))]
+    return r + [("downloads went on from the middle", len(went_on) >= 10, sorted(went_on))] + ([] if image else offered(b))
 
 
 def powershell(b, image):
@@ -183,17 +207,28 @@ def powershell(b, image):
             ("pwsh, old driver", {**d, "FAKE_CARD": "575.10,12.0,1,2"}, go, ["575.10 is too old", "Nothing is installed."], 1),
             ("pwsh, old card", {**d, "FAKE_CARD": "581.57,8.0,1,2"}, go, ["this card is too old"], 1),
             ("pwsh, installs, then again", {**d, "FAKE_CARD": GOOD, "ORTARIA_LANG": "fr"}, go + go + look, ["Carte : NVIDIA GeForce RTX 5070 Ti, pilote 581.57", "est installé dans /root/.local/share/OrtariaCore", "ortaria-moteur/ortariacore.exe", "ortaria-moteur/assets/models.txt"], 0, (".new", ".zip")),
+            ("pwsh, says where it is, and asks nothing", {**d, "FAKE_CARD": GOOD, "APPDATA": "/root/app data", "ORTARIACORE_HOME": "/root/é x"}, go + "'[' + [IO.File]::ReadAllText('/root/app data/OrtariaCore/location') + ']'", ["advises a model", "[/root/é x ]"], 0, ("Open OrtariaCore now",)),
             ("pwsh, wrong archive", {"ORTARIACORE_DOWNLOAD": b.url + "/bad", "FAKE_CARD": GOOD}, "try { " + go + "} catch { \"$_\" }; " + look, ["not the right one"], 0, ("ortariacore.exe", ".zip")),
             ("pwsh, folder already used", {**d, "FAKE_CARD": GOOD, "ORTARIACORE_HOME": "/root/mine"}, "New-Item -ItemType File -Force /root/mine/conversations/a | Out-Null; try { " + go + "} catch { \"$_\" }; Get-ChildItem -Force -Recurse -Name /root/mine", ["Choose an empty folder", "conversations/a"], 0, ("ortariacore.exe", ".ortariacore")),
             ("pwsh, application", {"ORTARIA_LANG": "fr"}, "irm $U/site/install-app.ps1 | iex", ["elle revient bientôt, à part, sous le nom d'Ortaria"])]
     with ThreadPoolExecutor(3) as pool: return list(pool.map(lambda j: one(*j), jobs))
 
 
+def old_wine(tools):
+    """Every Windows has bcryptprimitives.dll, that the library of Rust asks for its random numbers; wine has it since 9 only."""
+    text = "#include <windows.h>\n#include <ntsecapi.h>\n__declspec(dllexport) BOOL WINAPI ProcessPrng(PBYTE p, SIZE_T n) { return RtlGenRandom(p, (ULONG)n); }\n"
+    subprocess.run(["x86_64-w64-mingw32-gcc", "-O1", "-w", "-shared", "-x", "c", "-", "-o", tools + "/bcryptprimitives.dll", "-ladvapi32"], input=text.encode(), check=True)
+
+
+def wine_env(tmp): return {**os.environ, "WINEPREFIX": tmp + "/wine", "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "mscoree,mshtml="}
+
+
 def wine(b):
-    tools, env = b.tmp + "/wbin", {**os.environ, "WINEPREFIX": b.tmp + "/wine", "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "mscoree,mshtml=", "ORTARIA_LANG": "en", "FAKE_SITE": "Z:" + b.site}
+    tools, env = b.tmp + "/wbin", {**wine_env(b.tmp), "ORTARIA_LANG": "en", "FAKE_SITE": "Z:" + b.site}
     os.makedirs(tools)
     smi = SERVER.replace("puts(smi); return 0;", 'puts(strstr(GetCommandLineA(), "compute_cap") ? "12.0" : strstr(GetCommandLineA(), "driver_version") ? "581.57, 16303, NVIDIA GeForce RTX 5070 Ti" : smi); return 0;')
     for name, text in (("curl", FAKE_CURL), ("nvidia-smi", smi)): subprocess.run(["x86_64-w64-mingw32-gcc", "-O1", "-static", "-x", "c", "-", "-o", f"{tools}/{name}.exe"], input=text.encode(), check=True)
+    old_wine(tools)
     env["WINEPATH"] = "Z:" + tools.replace("/", "\\")
     base = b.tmp + "/Léo & cie/OrtariaCore"; shutil.copytree(b.win, base + "/ortaria-moteur"); open(base + "/.ortariacore", "w").close()
     exe, res = base + "/ortaria-moteur/ortariacore.exe", []
@@ -212,10 +247,13 @@ def wine(b):
         ours = subprocess.run(["winepath", "-w", base + "/ortaria-moteur"], env=env, stdout=subprocess.PIPE).stdout.decode().strip()
         reg = lambda *a: subprocess.run(["wine", "reg", *a], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode("utf-8", "replace")
         reg("add", "HKCU\\Environment", "/v", "Path", "/t", "REG_EXPAND_SZ", "/d", "%USERPROFILE%\\a;" + ours + ";C:\\b", "/f")
+        where = subprocess.run(["wine", "cmd", "/c", "echo %APPDATA%"], env=env, stdout=subprocess.PIPE).stdout.decode().strip()
+        where = subprocess.run(["winepath", "-u", where], env=env, stdout=subprocess.PIPE).stdout.decode().strip() + "/OrtariaCore"; os.makedirs(where); open(where + "/location", "w", encoding="utf-8").write(ours[:-len("\\ortaria-moteur")] + "\n")
         r = go("uninstall", "--yes", "--delete-models"); left = lambda: [os.path.join(d, f) for d, _, l in os.walk(base) for f in l]
         end = time.time() + 20
         while os.path.exists(base) and time.time() < end: time.sleep(.5)
         say("uninstall", r[0] == 0 and not os.path.exists(base), (r, left()))
+        say("where it was is forgotten", not os.path.exists(where), where)
         q = reg("query", "HKCU\\Environment", "/v", "Path"); say("PATH", "%USERPROFILE%\\a;C:\\b" in q and "REG_EXPAND_SZ" in q, q)
     finally: subprocess.run(["wineserver", "-k"], env=env)
     return res

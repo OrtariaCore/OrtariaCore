@@ -5,6 +5,10 @@ on:
       generations:
         description: "GeForce generations: 86 RTX 30, 89 RTX 40, 120 RTX 50"
         default: "120"
+      archive:
+        description: "also the whole archive, with cuBLAS of NVIDIA (about 400 MB, kept one day)"
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -54,3 +58,72 @@ jobs:
           path: |
             construit/ortaria
             !construit/ortaria/**/cublas*.dll
+      - name: cuBLAS, for the whole archive
+        if: inputs.archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: cublas
+          retention-days: 1
+          path: |
+            construit/ortaria/cublas*.dll
+  ortariacore:
+    # The program of the commands and of the screens, for both systems; the same script as for a release.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: What it is built with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gcc-mingw-w64-x86-64
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
+      - name: Build, without the engine
+        run: |
+          mkdir -p l/o w/o && touch l/o/ds4-server w/o/ds4-server.exe
+          ./paquets.sh l/o w/o
+          rm l/o/ds4-server w/o/ds4-server.exe
+          l/o/ortariacore version
+      - name: Tests, without a card and without a model
+        run: |
+          (cd cli && cargo test --locked)
+          python3 tests/test_cli.py --program l/o/ortariacore
+          python3 tests/test_ortariacore.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ortariacore-linux
+          retention-days: 5
+          path: l/o
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ortariacore-windows
+          retention-days: 5
+          path: w/o
+  archive:
+    if: inputs.archive
+    needs: [nvidia, ortariacore]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: ortaria-windows-nvidia, path: m }
+      - uses: actions/download-artifact@v4
+        with: { name: cublas, path: m }
+      - uses: actions/download-artifact@v4
+        with: { name: ortariacore-windows, path: m }
+      - name: One archive, ready to be unpacked
+        run: |
+          rm -f m/ortaria.exe
+          cp LICENSE LICENSE-MISTRAL5.md m/
+          for f in ds4-server.exe ortariacore.exe assets/models.txt LICENSES.txt LISEZMOI.txt; do [ -s "m/$f" ]; done
+          ls m/cublas64_*.dll m/cublasLt64_*.dll
+          ONLY_ARCHIVES=1 ./paquets.sh - m out
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ortaria-moteur-windows-nvidia-x64
+          retention-days: 1
+          compression-level: 0
+          path: out/*.zip

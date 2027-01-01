@@ -64,7 +64,16 @@ main() {
         go=$bin/ortariacore
         say "La commande ortariacore marchera dans les prochains terminaux. Dans celui-ci : $go" "The command ortariacore will work in the next terminals. In this one: $go" ;;
     esac
-    say "Ensuite, par exemple :" "Then, for example:"
-    printf '  %s get qwen4\n  %s run qwen4\n' "$go" "$go"
+    # Where it is, for the programs that look for it.
+    conf=${XDG_CONFIG_HOME:-$HOME/.config}/ortariacore
+    { mkdir -p "$conf" && printf '%s\n' "$home" > "$conf/location"; } 2> /dev/null || :
+    say "Ensuite : $go    il conseille un modèle pour votre ordinateur, le télécharge et le démarre." "Then: $go    it advises a model for your computer, downloads it and starts it."
+    say "Ou, en deux commandes : $go get qwen4, puis $go run qwen4" "Or, in two commands: $go get qwen4, then $go run qwen4"
+    # Our input is this script: the answer is read on the terminal, when there is one.
+    if [ -t 1 ] && (: < /dev/tty) 2> /dev/null; then
+        if [ "$fr" ]; then printf 'Ouvrir OrtariaCore maintenant ? (o/n) '; else printf 'Open OrtariaCore now? (y/n) '; fi
+        read -r yes < /dev/tty || yes=
+        case "$yes" in [oOyY]*) "$home/ortaria-moteur/ortariacore" < /dev/tty || : ;; esac
+    fi
 }
 main

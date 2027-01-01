@@ -29,4 +29,11 @@ jobs:
           & .\ds4-server.exe --help | Select-Object -First 5
           Write-Host "ds4-server code $LASTEXITCODE"
           if ($LASTEXITCODE) { exit 1 }
+          # the program beside it: its version, and its advice for a card that is described
+          & .\ortariacore.exe version
+          if ($LASTEXITCODE) { exit 1 }
+          $env:ORTARIA_SIMULATE = 'name=RTX_5070_Ti total=16303 free=15825 ram=17920 ram_total=32600 disk=400 driver=600.1 compute=12.0 windows=1'
+          $r = .\ortariacore.exe recommend --json | ConvertFrom-Json
+          if ($LASTEXITCODE -or -not $r.best) { Write-Host 'no advice'; exit 1 }
+          foreach ($f in 'assets\models.txt', 'LICENSES.txt', 'LISEZMOI.txt') { if (-not (Test-Path $f)) { Write-Host "$f missing"; exit 1 } }
           Write-Host 'ENGINE STARTS'

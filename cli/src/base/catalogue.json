@@ -1,0 +1,638 @@
+{
+ "version": "2026-12-31",
+ "comment": "The models that can be had here, and how they are advised: the same as in the application. Sizes and sums are those of the repositories at the revision written here, and os/models.txt says them too: a test compares both. 'state': ready | not_online | untested. Memory of the card and context are not here: the launcher (os/launch.c) says them.",
+ "engines": [
+  {
+   "id": "linux-nvidia",
+   "os": "linux",
+   "arch": "amd64",
+   "vendor": "nvidia",
+   "state": "ready",
+   "driver_min": 580
+  },
+  {
+   "id": "linux-amd",
+   "os": "linux",
+   "arch": "amd64",
+   "vendor": "amd",
+   "state": "unpublished"
+  },
+  {
+   "id": "windows-nvidia",
+   "os": "windows",
+   "arch": "amd64",
+   "vendor": "nvidia",
+   "state": "ready",
+   "driver_min": 580
+  },
+  {
+   "id": "windows-amd",
+   "os": "windows",
+   "arch": "amd64",
+   "vendor": "amd",
+   "state": "not_built"
+  }
+ ],
+ "host": "https://huggingface.co",
+ "files": {
+  "Qwen4-35B-A3B-Ungarbled-v2-GSQ-RCO-IQ3_XXS-Q5-00001-of-00002.gguf": {
+   "repo": "OrtariaCore/Qwen4-35B-A3B-GGUF",
+   "revision": "79f963ed48a51fc3726b3bf65eba1798eb88ca49",
+   "path": "Qwen4-35B-A3B-Ungarbled-v2-GSQ-RCO-IQ3_XXS-Q5-00001-of-00002.gguf",
+   "bytes": 15548948768,
+   "sha256": "554557b17e38c8081b9591682d61a9fe1be75ee9503261acefe3876f47201574",
+   "license": "Apache-2.0"
+  },
+  "Qwen4-35B-A3B-Ungarbled-v2-GSQ-RCO-IQ3_XXS-Q5-00002-of-00002.gguf": {
+   "comment": "The same bytes as the second file of the version of before, under the name that the engine looks for beside the first: who has that one downloads nothing again (see twin in get.rs).",
+   "repo": "OrtariaCore/Qwen4-35B-A3B-GGUF",
+   "revision": "c1b126c8a947fe8a3ac810047bdc2eb6d5575818",
+   "path": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
+   "bytes": 11520258240,
+   "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+   "license": "Apache-2.0"
+  },
+  "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf": {
+   "repo": "OrtariaCore/Qwen4-35B-A3B-GGUF",
+   "revision": "c1b126c8a947fe8a3ac810047bdc2eb6d5575818",
+   "path": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+   "bytes": 15537914144,
+   "sha256": "6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033",
+   "license": "Apache-2.0"
+  },
+  "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf": {
+   "repo": "OrtariaCore/Qwen4-35B-A3B-GGUF",
+   "revision": "c1b126c8a947fe8a3ac810047bdc2eb6d5575818",
+   "path": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf",
+   "bytes": 11520258240,
+   "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+   "license": "Apache-2.0"
+  },
+  "dflash2.safetensors": {
+   "repo": "OrtariaCore/Qwen4-35B-A3B-GGUF",
+   "revision": "c1b126c8a947fe8a3ac810047bdc2eb6d5575818",
+   "path": "dflash2.safetensors",
+   "bytes": 790326352,
+   "sha256": "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d",
+   "license": "Apache-2.0"
+  },
+  "mmproj-Qwen4-35B-A3B-BF16.gguf": {
+   "repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+   "revision": "5b8788d17dd22efd7ba0b78c05ac2d02ce35a121",
+   "path": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+   "bytes": 902822048,
+   "sha256": "93d26db1c905ea7fe0635cd85ff7622c477b94dc5d6fbe3f9926a14ad123d69a",
+   "license": "Apache-2.0"
+  },
+  "mistral5-nano-vision-q8_0.gguf": {
+   "repo": "OrtariaCore/NemoChonk-Nano-95B-GGUF",
+   "revision": "c93703500e3a91554365b7dc31530fc3b2277aee",
+   "path": "mistral5-nano-vision-q8_0.gguf",
+   "bytes": 1777894784,
+   "sha256": "b2c76237b1d019f81bcec7546b986a8e672a0c099db6ec53f7d9a66821941640",
+   "license": "Mistral 5 Ecosystem Open-Weight License"
+  },
+  "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf": {
+   "repo": "OrtariaCore/Glimmer-1.5-30B-GGUF",
+   "revision": "3aa11e168041014c350ff64d4ae3a878caabbae2",
+   "path": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+   "bytes": 15686273120,
+   "sha256": "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa",
+   "license": "Apache-2.0"
+  },
+  "Muse-Glimmer-1.5-30B-CHiPS-Abliterated-UD-Q4_K_XL.gguf": {
+   "repo": "OrtariaCore/Glimmer-1.5-30B-Uncensored-GGUF",
+   "revision": "8596f41c6458ac6c11183893ad4147fcdf6a5fbf",
+   "path": "Muse-Glimmer-1.5-30B-CHiPS-Abliterated-UD-Q4_K_XL.gguf",
+   "bytes": 15686273120,
+   "sha256": "a88ad0ccadd5717d4ae8f3fb6bfa00ab637ff9685d4470f2c94cead00754d08c",
+   "license": "Apache-2.0"
+  },
+  "Muse-Glimmer-1.5-30B-Ora-2.5bpw.gguf": {
+   "repo": "OrtariaCore/Glimmer-1.5-30B-GGUF",
+   "revision": "3aa11e168041014c350ff64d4ae3a878caabbae2",
+   "path": "Muse-Glimmer-1.5-30B-Ora-2.5bpw.gguf",
+   "bytes": 8878685888,
+   "sha256": "4d89510f733a0d9ef08eda22157f7ac7df6e1fdd0c3c3186085c9bb68a6567f8",
+   "license": "Apache-2.0"
+  },
+  "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf": {
+   "repo": "OrtariaCore/Glimmer-1.5-30B-GGUF",
+   "revision": "3aa11e168041014c350ff64d4ae3a878caabbae2",
+   "path": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+   "bytes": 1883987232,
+   "sha256": "06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9",
+   "license": "Apache-2.0"
+  },
+  "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf": {
+   "repo": "OrtariaCore/Glimmer-1.5-30B-GGUF",
+   "revision": "3aa11e168041014c350ff64d4ae3a878caabbae2",
+   "path": "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+   "bytes": 1664293760,
+   "sha256": "7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827",
+   "license": "Apache-2.0"
+  },
+  "Muse-Glimmer-1.5-30B-Ortaria-16GB.gguf": {
+   "repo": "OrtariaCore/Glimmer-1.5-30B-GGUF",
+   "revision": "3aa11e168041014c350ff64d4ae3a878caabbae2",
+   "path": "Muse-Glimmer-1.5-30B-Ortaria-16GB.gguf",
+   "bytes": 14783441184,
+   "sha256": "b768b93f83826465ca7c9e66e2b698c475ca94e80fee6910a7319b07d38cdd9c",
+   "license": "Apache-2.0"
+  },
+  "Muse-Glimmer-1.5-30B-Uncensored-Ortaria-16GB.gguf": {
+   "repo": "OrtariaCore/Glimmer-1.5-30B-Uncensored-GGUF",
+   "revision": "8596f41c6458ac6c11183893ad4147fcdf6a5fbf",
+   "path": "Muse-Glimmer-1.5-30B-Uncensored-Ortaria-16GB.gguf",
+   "bytes": 14783441184,
+   "sha256": "0f807ab41d4c653fc926d24b7fe4624f7c5ad2b7677a8b0908bf6bf0aa91a178",
+   "license": "Apache-2.0"
+  },
+  "nano-iq2s-m5r2.gguf": {
+   "repo": "OrtariaCore/NemoChonk-Nano-95B-GGUF",
+   "revision": "c93703500e3a91554365b7dc31530fc3b2277aee",
+   "path": "nano-iq2s-m5r2.gguf",
+   "bytes": 34755855616,
+   "sha256": "fefd8df72ec1576dfeedf7c4d0cbb563ea2efd021ed9dbf88117af1fd38d44a1",
+   "license": "Mistral 5 Ecosystem Open-Weight License"
+  },
+  "nano-iq2xxs-m5r2.gguf": {
+   "repo": "OrtariaCore/NemoChonk-Nano-95B-GGUF",
+   "revision": "c93703500e3a91554365b7dc31530fc3b2277aee",
+   "path": "nano-iq2xxs-m5r2.gguf",
+   "bytes": 28845450496,
+   "sha256": "1f4a0ff8bdc48d9539e3de7219f354fd4c2e7fc398af1001f04741a0d87174ec",
+   "license": "Mistral 5 Ecosystem Open-Weight License"
+  }
+ },
+ "models": [
+  {
+   "id": "glimmer",
+   "name": "Glimmer",
+   "full_name": "Muse Glimmer 1.5 30B",
+   "launcher": "glimmer",
+   "reasoning": "low",
+   "words_300": {
+    "fr": 421,
+    "en": 347
+   },
+   "about": {
+    "fr": "Un modèle polyvalent pour discuter, apprendre et créer.",
+    "en": "An all-round model to chat, learn and create."
+   },
+   "license": "Apache-2.0",
+   "license_url": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md",
+   "variants": [
+    {
+     "id": "glimmer-24",
+     "name": "Glimmer",
+     "card_gb": 24,
+     "state": "ready",
+     "ram_gb": 16,
+     "ram_free_mib": 6000,
+     "main": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+     "draft": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+     "vision": "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+     "api_name": "muse-glimmer",
+     "env": {
+      "GLIMMER_SIZE": "24"
+     }
+    },
+    {
+     "id": "glimmer-24-uncensored",
+     "name": "Glimmer",
+     "card_gb": 24,
+     "state": "ready",
+     "uncensored": true,
+     "of": "glimmer-24",
+     "ram_gb": 16,
+     "ram_free_mib": 6000,
+     "main": "Muse-Glimmer-1.5-30B-CHiPS-Abliterated-UD-Q4_K_XL.gguf",
+     "draft": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+     "vision": "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+     "api_name": "muse-glimmer-uncensored",
+     "env": {
+      "GLIMMER_SIZE": "24"
+     }
+    },
+    {
+     "id": "glimmer-16",
+     "name": "Glimmer 16 Go",
+     "name_en": "Glimmer 16 GB",
+     "card_gb": 16,
+     "state": "ready",
+     "ram_gb": 16,
+     "ram_free_mib": 6000,
+     "replaced_by": [
+      "glimmer-24"
+     ],
+     "main": "Muse-Glimmer-1.5-30B-Ortaria-16GB.gguf",
+     "draft": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+     "vision": "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+     "api_name": "muse-glimmer",
+     "env": {
+      "GLIMMER_SIZE": "16"
+     }
+    },
+    {
+     "id": "glimmer-16-uncensored",
+     "name": "Glimmer 16 Go",
+     "name_en": "Glimmer 16 GB",
+     "card_gb": 16,
+     "state": "ready",
+     "uncensored": true,
+     "of": "glimmer-16",
+     "ram_gb": 16,
+     "ram_free_mib": 6000,
+     "main": "Muse-Glimmer-1.5-30B-Uncensored-Ortaria-16GB.gguf",
+     "draft": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+     "vision": "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+     "api_name": "muse-glimmer-uncensored",
+     "env": {
+      "GLIMMER_SIZE": "16"
+     }
+    },
+    {
+     "id": "glimmer-12",
+     "name": "Glimmer 12 Go",
+     "name_en": "Glimmer 12 GB",
+     "card_gb": 12,
+     "state": "ready",
+     "ram_gb": 16,
+     "ram_free_mib": 4000,
+     "replaced_by": [
+      "glimmer-24",
+      "glimmer-16"
+     ],
+     "note": {
+      "fr": "Version très compressée : nettement moins précise que celle de 24 Go.",
+      "en": "Heavily compressed: clearly less precise than the 24 GB version."
+     },
+     "main": "Muse-Glimmer-1.5-30B-Ora-2.5bpw.gguf",
+     "draft": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+     "vision": "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+     "api_name": "muse-glimmer",
+     "env": {
+      "GLIMMER_SIZE": "12"
+     }
+    }
+   ]
+  },
+  {
+   "id": "qwen4",
+   "name": "Qwen4",
+   "full_name": "Qwen4 35B-A3B",
+   "launcher": "qwen4",
+   "reasoning": "none",
+   "presence_penalty": 0,
+   "words_300": {
+    "fr": 421,
+    "en": 347
+   },
+   "presence_penalty_comment": "Sent with every question. Without it the engine takes 1.5 when the model does not think, and Chinese characters come in answers in French.",
+   "vision_since": "1.1.0",
+   "vision_comment": "The engine from which this model reads images.  Its image file can come later: without it, or with an older engine, the model answers about texts, and is shown with about_text.",
+   "about": {
+    "fr": "Très rapide, même avec une carte de 8 Go. Comprend aussi les images.",
+    "en": "Very fast, even with an 8 GB card. Understands images too."
+   },
+   "about_text": {
+    "fr": "Très rapide, même avec une carte de 8 Go.",
+    "en": "Very fast, even with an 8 GB card."
+   },
+   "license": "Apache-2.0",
+   "license_url": "https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+   "variants": [
+    {
+     "id": "qwen4",
+     "name": "Qwen4",
+     "card_gb": 8,
+     "state": "ready",
+     "ram_gb": 16,
+     "renews": "qwen4-first",
+     "comment": "Ungarbled v2: tuned by Cold-Serve Labs so that no Chinese characters come in Japanese, German, French and Polish; the few tensors that they changed were made again from their original at Q5.",
+     "note": {
+      "fr": "Version réglée par Cold-Serve Labs (Ungarbled v2) pour écrire sans caractères chinois. Licence Apache-2.0.",
+      "en": "Tuned by Cold-Serve Labs (Ungarbled v2) to write without Chinese characters. Apache-2.0 licence."
+     },
+     "main": "Qwen4-35B-A3B-Ungarbled-v2-GSQ-RCO-IQ3_XXS-Q5-00001-of-00002.gguf",
+     "more": [
+      "Qwen4-35B-A3B-Ungarbled-v2-GSQ-RCO-IQ3_XXS-Q5-00002-of-00002.gguf"
+     ],
+     "draft": "dflash2.safetensors",
+     "vision": "mmproj-Qwen4-35B-A3B-BF16.gguf"
+    },
+    {
+     "id": "qwen4-first",
+     "name": "Qwen4 (ancien)",
+     "name_en": "Qwen4 (previous)",
+     "card_gb": 8,
+     "state": "ready",
+     "ram_gb": 16,
+     "comment": "The files of 0.4.0 and before: only who has them sees this version.",
+     "main": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+     "more": [
+      "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf"
+     ],
+     "draft": "dflash2.safetensors",
+     "vision": "mmproj-Qwen4-35B-A3B-BF16.gguf"
+    },
+    {
+     "id": "qwen4-uncensored",
+     "name": "Qwen4",
+     "card_gb": 8,
+     "state": "untested",
+     "uncensored": true,
+     "of": "qwen4",
+     "ram_gb": 16,
+     "comment": "Candidate: SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF, revision 6e9fe5b00021fe8b28d062e8467598b855819dc0, Apache-2.0. Read on 29 December 2026: same 911 tensors, shapes, types and metadata as the original. Never run with our engine."
+    }
+   ]
+  },
+  {
+   "id": "nemochonk",
+   "name": "NemoChonk",
+   "full_name": "Mistral 5 NemoChonk Nano 95B-A7B",
+   "launcher": "nemochonk",
+   "reasoning": "none",
+   "words_300": {
+    "fr": 400,
+    "en": 349
+   },
+   "vision_since": "1.1.0",
+   "about": {
+    "fr": "Le plus grand des trois. Comprend aussi les images. Demande un ordinateur de 32 Go de mémoire vive.",
+    "en": "The largest of the three. Understands images too. Needs a computer with 32 GB of RAM."
+   },
+   "about_text": {
+    "fr": "Le plus grand des trois. Demande un ordinateur de 32 Go de mémoire vive.",
+    "en": "The largest of the three. Needs a computer with 32 GB of RAM."
+   },
+   "license": "Mistral 5 Ecosystem Open-Weight License",
+   "license_url": "https://huggingface.co/OrtariaCore/NemoChonk-Nano-95B-Q3K-GPTQ-GGUF/blob/main/LICENSE.md",
+   "variants": [
+    {
+     "id": "nemochonk-s",
+     "name": "NemoChonk",
+     "card_gb": 16,
+     "state": "ready",
+     "ram_gb": 32,
+     "comment": "experts_mib: what all its experts weigh. The free RAM that is asked for is computed from it and from the share that the launcher puts on the card at that instant: see ram_need in advise.rs. Computed, not measured. ram_free_mib: the least in any case, supposed.",
+     "experts_mib": 29844,
+     "ram_free_mib": 4000,
+     "main": "nano-iq2s-m5r2.gguf",
+     "vision": "mistral5-nano-vision-q8_0.gguf"
+    },
+    {
+     "id": "nemochonk-s-uncensored",
+     "name": "NemoChonk",
+     "card_gb": 16,
+     "state": "untested",
+     "uncensored": true,
+     "of": "nemochonk-s",
+     "ram_gb": 32,
+     "comment": "Candidate: onemunanoyo/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-Abliterated-GGUF, revision f6d28f636d99bdaee525b3d2db8a912429a8679d, Mistral 5 Ecosystem licence, its LICENSE file is empty. Same 1048 tensors, shapes and types as the original: the recipe would take it. Abiray/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-GGUF (f6c90266dd2b4d1124bef0f4a921accab38e2edb, same licence): 45 tensors are in Q8_0 instead of low-bit types, no IQ2_XXS. Neither was run with our engine."
+    },
+    {
+     "id": "nemochonk-xxs",
+     "name": "NemoChonk compact",
+     "card_gb": 8,
+     "state": "ready",
+     "ram_gb": 32,
+     "replaced_by": [
+      "nemochonk-s"
+     ],
+     "comment": "As above. 22095 MiB were needed on the simulated 8 GB card (28 December 2026); the computation asks for a little more.",
+     "experts_mib": 24410,
+     "ram_free_mib": 4000,
+     "main": "nano-iq2xxs-m5r2.gguf",
+     "vision": "mistral5-nano-vision-q8_0.gguf"
+    },
+    {
+     "id": "nemochonk-xxs-uncensored",
+     "name": "NemoChonk compact",
+     "card_gb": 8,
+     "state": "untested",
+     "uncensored": true,
+     "of": "nemochonk-xxs",
+     "ram_gb": 32,
+     "comment": "Candidate: onemunanoyo, the IQ2_XXS file of the same repository: same tensors, shapes and types as the original. Never run with our engine."
+    }
+   ]
+  }
+ ],
+ "rules": [
+  {
+   "comment": "The first rule whose card fits and whose version can be installed here gives the recommended model.",
+   "pick": "glimmer-24",
+   "why": {
+    "fr": "Votre carte de {carte} permet d'utiliser Glimmer dans sa version la moins compressée.",
+    "en": "Your {carte} card can run Glimmer in its least compressed version."
+   }
+  },
+  {
+   "pick": "glimmer-16",
+   "why": {
+    "fr": "Cette version de Glimmer est adaptée à votre carte de {carte}.",
+    "en": "This version of Glimmer is designed for your {carte} card."
+   }
+  },
+  {
+   "pick": "qwen4",
+   "card_min_mib": 15300,
+   "why": {
+    "fr": "Sur votre carte de {carte}, Qwen4 tient en entier et répond très vite.",
+    "en": "On your {carte} card, Qwen4 fits whole and answers very fast."
+   }
+  },
+  {
+   "pick": "glimmer-12",
+   "card_max_mib": 15299,
+   "why": {
+    "fr": "Cette version plus compressée de Glimmer tient sur votre carte de {carte}.",
+    "en": "This more compressed version of Glimmer fits on your {carte} card."
+   }
+  },
+  {
+   "pick": "qwen4",
+   "why": {
+    "fr": "Il répond vite, même avec une carte de {carte}.",
+    "en": "It answers fast, even with a card of {carte}."
+   }
+  },
+  {
+   "pick": "nemochonk-s",
+   "why": {
+    "fr": "C'est le modèle qui tient sur votre ordinateur en ce moment.",
+    "en": "This is the model that fits your computer right now."
+   }
+  },
+  {
+   "pick": "nemochonk-xxs",
+   "why": {
+    "fr": "C'est le modèle qui tient sur votre ordinateur en ce moment.",
+    "en": "This is the model that fits your computer right now."
+   }
+  }
+ ],
+ "words_300_comment": "Tokens of 300 words, counted on 30 December 2026 with the tokenizer of each model on app/essais/mots.  Divided by the speed measured on text, they give the time of an answer of 300 words.",
+ "speeds_comment": "Measured under Linux on 28 and 29 December 2026, tokens a second: text, code, reading of 7,500 tokens. Nothing was measured on Windows nor on a Radeon. A card that is not here is shown as not measured, never estimated. Those of qwen4 were measured with the files of qwen4-first: same architecture, sizes 0.1 % apart.",
+ "speeds": [
+  {
+   "variant": "qwen4",
+   "card": "RTX 5090",
+   "card_gb": 32,
+   "text": 343,
+   "code": 597,
+   "read": 14010
+  },
+  {
+   "variant": "qwen4",
+   "card": "RTX 4090",
+   "card_gb": 24,
+   "text": 263,
+   "code": 464,
+   "read": 9912
+  },
+  {
+   "variant": "qwen4",
+   "card": "RTX 5070 Ti",
+   "card_gb": 16,
+   "text": 238,
+   "code": 438,
+   "read": 7749
+  },
+  {
+   "variant": "qwen4",
+   "card": "RTX 3090",
+   "card_gb": 24,
+   "text": 209,
+   "code": 343,
+   "read": 5246
+  },
+  {
+   "variant": "qwen4",
+   "card": "RTX 5070",
+   "card_gb": 12,
+   "text": 177,
+   "code": 354,
+   "read": 5599
+  },
+  {
+   "variant": "qwen4",
+   "card": "RTX 3070",
+   "card_gb": 8,
+   "text": 99,
+   "code": 145,
+   "read": 2688
+  },
+  {
+   "variant": "qwen4",
+   "card": "RTX 3060",
+   "card_gb": 12,
+   "text": 92,
+   "code": 154,
+   "read": 1738
+  },
+  {
+   "variant": "qwen4",
+   "card": "RTX 4060 Ti",
+   "card_gb": 8,
+   "text": 81,
+   "code": 109,
+   "read": 2090
+  },
+  {
+   "variant": "nemochonk-s",
+   "card": "RTX 5090",
+   "card_gb": 32,
+   "text": 381,
+   "code": 409,
+   "read": 8455
+  },
+  {
+   "variant": "nemochonk-s",
+   "card": "RTX 4090",
+   "card_gb": 24,
+   "text": 238,
+   "code": 259,
+   "read": 4581
+  },
+  {
+   "variant": "nemochonk-s",
+   "card": "RTX 3090",
+   "card_gb": 24,
+   "text": 198,
+   "code": 213,
+   "read": 3039
+  },
+  {
+   "variant": "nemochonk-s",
+   "card": "RTX 5070 Ti",
+   "card_gb": 16,
+   "text": 173,
+   "code": 188,
+   "read": 3002,
+   "note": {
+    "fr": "132 et 143 avec un bus à 14 Go/s",
+    "en": "132 and 143 with a 14 GB/s bus"
+   }
+  },
+  {
+   "variant": "nemochonk-xxs",
+   "card": "RTX 5070",
+   "card_gb": 12,
+   "text": 163,
+   "code": 175,
+   "read": 2004
+  },
+  {
+   "variant": "nemochonk-xxs",
+   "card": "RTX 3070",
+   "card_gb": 8,
+   "text": 77,
+   "code": 81,
+   "read": 1085
+  },
+  {
+   "variant": "glimmer-24",
+   "card": "RTX 5090",
+   "card_gb": 32,
+   "text": 216,
+   "code": 564,
+   "read": 8777
+  },
+  {
+   "variant": "glimmer-24",
+   "card": "RTX 4090",
+   "card_gb": 24,
+   "text": 124,
+   "code": 294,
+   "read": 6281
+  },
+  {
+   "variant": "glimmer-24",
+   "card": "RTX 3090",
+   "card_gb": 24,
+   "text": 107,
+   "code": 302,
+   "read": 3095
+  },
+  {
+   "variant": "glimmer-16",
+   "card": "RTX 5070 Ti",
+   "card_gb": 16,
+   "text": 110,
+   "code": 222,
+   "read": 3138
+  },
+  {
+   "variant": "glimmer-12",
+   "card": "RTX 3060",
+   "card_gb": 12,
+   "text": 42,
+   "code": 108,
+   "read": 868
+  }
+ ]
+}
