@@ -28,7 +28,8 @@ glm_engine *glm_open(const char *target, const char *draft, int ctx, char *err, 
 int glm_room(const char *target, const char *draft, const char *vision, int ctx, int most, size_t margin, size_t *needed, size_t *left, char *err, size_t nerr) {
     (void)target; (void)draft;
     const char *f = getenv("GLIMMER_FAKE_FREE"); *left = f ? (size_t)atol(f) << 20 : (size_t)1 << 50;
-    for (int c = ctx ? ctx : most ? most : GLM_ROOM_MAX; c >= (ctx ? ctx : GLM_ROOM_MIN); c /= 2) {
+    const int from = ctx ? ctx : most ? most : GLM_ROOM_MAX, to = ctx ? ctx : from < GLM_ROOM_MIN ? from : GLM_ROOM_MIN;
+    for (int c = from; c >= to; c /= 2) {
         *needed = (size_t)(1000 + (vision ? 500 : 0) + c/512) << 20; if (*needed + margin <= *left) return c;
         snprintf(err, nerr, "not enough GPU memory for %d tokens: %zu MiB needed, %zu free", c, *needed >> 20, *left >> 20);
     }

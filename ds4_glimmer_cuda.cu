@@ -1114,7 +1114,8 @@ extern "C" int glm_room(const char *target, const char *draft, const char *visio
         glf_close(f);
     }
     if (!gl_card(&e) || !gl_free(&e, *left, all)) { snprintf(err, nerr, "%s", e.err); return -1; }
-    for (int c = ctx ? ctx : most ? most : GLM_ROOM_MAX; c >= (ctx ? ctx : std::min(GLM_ROOM_MIN, c)) && found < 0; c /= 2) {
+    const int from = ctx ? ctx : most ? most : GLM_ROOM_MAX, to = ctx ? ctx : std::min(from, GLM_ROOM_MIN);
+    for (int c = from; c >= to && found < 0; c /= 2) {
         *needed = gl_need(&e, bytes, c, vision ? &vis : nullptr);
         if (!*needed) { snprintf(err, nerr, "out of memory"); return -1; }
         if (*needed + margin <= *left) found = c;

@@ -69,6 +69,11 @@ s = Server(need(65536) + 256, -262144)
 check(s.ask("/v1/models")[1]["data"][0]["context_length"] == 65536, "automatic, 262144 at most: less when less is free")
 s.stop()
 
+s = Server(need(16384) + 256, -16384)
+check(s.ask("/v1/models")[1]["data"][0]["context_length"] == 16384, "automatic, 16384 at most: a limit under the smallest step")
+s.stop()
+s = Server(need(32768) + 255, -262144)
+check(s.proc.wait(30) == 1 and "for 32768 tokens" in s.said(), "automatic, with room for less than 32768: refused")
 # The memory moves while the model loads: asked again then on Windows, here because the variable says so.
 def moved(free, taken, ctx=0, on="1"):
     return Server(free, ctx, GLIMMER_FAKE_TAKEN=str(taken), DS4_GLIMMER_VRAM_RECHECK=on)
