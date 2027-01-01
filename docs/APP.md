@@ -41,7 +41,7 @@ Then ask it who it is, and always start it by its full path:
 
 ```
 $ ortariacore version --json
-{"format":1,"version":"1.2.2","installed":true,"root":"/home/me/.local/share/ortariacore","engine":"/home/me/.local/share/ortariacore/ortaria-moteur","engine_ready":true,"models_dir":"/home/me/.local/share/ortariacore/models","settings":"/home/me/.local/share/ortariacore/config.json","log":"/home/me/.local/share/ortariacore/logs/engine.log"}
+{"format":1,"version":"1.2.3","installed":true,"root":"/home/me/.local/share/ortariacore","engine":"/home/me/.local/share/ortariacore/ortaria-moteur","engine_ready":true,"models_dir":"/home/me/.local/share/ortariacore/models","settings":"/home/me/.local/share/ortariacore/config.json","log":"/home/me/.local/share/ortariacore/logs/engine.log"}
 ```
 
 `installed` is false for an archive unpacked by hand: it works, but cannot update itself. `engine_ready` is false when the engine is not
@@ -181,7 +181,7 @@ With `--yes`, the model is stopped first if it is the one that runs.
 
 ```
 $ ortariacore start glimmer-16 --json
-{"format":1,"version":"1.2.2","state":"running","running":true,"answers":true,"model":"glimmer-16","name":"Glimmer 16 Go","installed":true,"uncensored":false,"sees":true,
+{"format":1,"version":"1.2.3","state":"running","running":true,"answers":true,"model":"glimmer-16","name":"Glimmer 16 Go","installed":true,"uncensored":false,"sees":true,
  "port":8080,"url":"http://127.0.0.1:8080/v1","api_model":"muse-glimmer","context":262144,"pid":1147922,"since":"2027-01-01T17:57:34+01:00","perf":false,
  "log":"/home/me/.local/share/ortariacore/logs/engine.log"}
 ```
@@ -275,11 +275,11 @@ An empty value (`""`) gives a setting back what it is when nothing is chosen. A 
 
 ```
 $ ortariacore update --check --json
-{"format":1,"current":"1.2.2","latest":"1.2.3","newer":true}
+{"format":1,"current":"1.2.3","latest":"1.2.4","newer":true}
 $ ortariacore update --yes --json
 {"format":1,"step":"download","done":7868763,"total":15737527,"rate":0.0}
 {"format":1,"step":"check",…} {"format":1,"step":"unpack",…} {"format":1,"step":"try",…} {"format":1,"step":"replace",…} {"format":1,"step":"start","line":"ds4: loading",…}
-{"format":1,"step":"ready","before":"1.2.2","version":"1.2.3"}
+{"format":1,"step":"ready","before":"1.2.3","version":"1.2.4"}
 ```
 
 - OrtariaCore never looks for an update by itself. With nothing newer, `update --yes` gives the object of `--check` and code 0.

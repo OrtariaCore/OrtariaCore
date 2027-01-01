@@ -109,7 +109,7 @@ DESK = CARD + "free=15825 ram=17920 disk=400 windows=1"
 
 class Releases(Site):
     """The files, and the page of the releases: latest leads to the tag."""
-    latest = "1.2.3"
+    latest = "1.2.4"
     def do_GET(self):
         if self.path == "/releases/latest":
             self.send_response(302); self.send_header("Location", f"/releases/tag/moteur-{self.latest}"); self.send_header("Content-Length", "0"); self.end_headers(); return
@@ -420,20 +420,20 @@ def settings(b):
 
 @test
 def update(b):
-    for v, s in (("1.2.3", "ds4-server"), ("1.2.4", "ds4-broken")): b.release(v, s)
-    h = b.home(); h.get("glimmer-16"); Releases.latest = "1.2.2"; u = h.json("update", "--check")[-1]; assert not u["newer"], u; assert not h.json("update", "--yes")[-1]["newer"]
-    Releases.latest = "1.2.3"; u = h.json("update", "--check")[-1]; assert (u["current"], u["latest"], u["newer"]) == ("1.2.2", "1.2.3", True), u
+    for v, s in (("1.2.4", "ds4-server"), ("1.2.5", "ds4-broken")): b.release(v, s)
+    h = b.home(); h.get("glimmer-16"); Releases.latest = "1.2.3"; u = h.json("update", "--check")[-1]; assert not u["newer"], u; assert not h.json("update", "--yes")[-1]["newer"]
+    Releases.latest = "1.2.4"; u = h.json("update", "--check")[-1]; assert (u["current"], u["latest"], u["newer"]) == ("1.2.3", "1.2.4", True), u
     assert h.json("update", code=5)[-1]["error"]["code"] == "needs_yes"; h.run("start"); assert h.json("update", code=5)[-1]["error"]["code"] == "running"
     one = h.json("status")["pid"]; l = h.json("update", "--yes"); steps = list(dict.fromkeys(x["step"] for x in l)); assert steps[-1] == "ready" and {"download", "check", "unpack", "try", "replace", "start"} <= set(steps), steps
-    assert h.run("version").stdout == "OrtariaCore 1.2.3\n"; s = h.json("status"); assert s["running"] and s["pid"] != one, s
+    assert h.run("version").stdout == "OrtariaCore 1.2.4\n"; s = h.json("status"); assert s["running"] and s["pid"] != one, s
     assert not [x for x in os.listdir(h.root) if x in (".new", ".before", "update.json")], os.listdir(h.root)
     h.run("stop"); assert h.json("list")["models"] and os.path.exists(h.root + "/models/glimmer/Muse-Glimmer-1.5-30B-Ortaria-16GB.gguf")
     # one that does not start the model gives its place back, and the model runs again
-    h = b.home(); h.get("glimmer-16"); h.run("start"); Releases.latest = "1.2.4"; e = h.json("update", "--yes", code=1)[-1]["error"]; assert e["title"], e
-    assert h.run("version").stdout == "OrtariaCore 1.2.2\n"; assert h.json("status")["running"]; h.run("stop")
+    h = b.home(); h.get("glimmer-16"); h.run("start"); Releases.latest = "1.2.5"; e = h.json("update", "--yes", code=1)[-1]["error"]; assert e["title"], e
+    assert h.run("version").stdout == "OrtariaCore 1.2.3\n"; assert h.json("status")["running"]; h.run("stop")
     # a wrong sum changes nothing
-    h = b.home(); p = f"{b.site}/moteur-1.2.3/SHA256SUMS"; t = open(p).read(); open(p, "w").write("0" * 64 + t[64:]); Releases.latest = "1.2.3"; e = h.json("update", "--yes", code=1)[-1]["error"]; open(p, "w").write(t)
-    assert e["code"] == "sum" and h.run("version").stdout == "OrtariaCore 1.2.2\n", e
+    h = b.home(); p = f"{b.site}/moteur-1.2.4/SHA256SUMS"; t = open(p).read(); open(p, "w").write("0" * 64 + t[64:]); Releases.latest = "1.2.4"; e = h.json("update", "--yes", code=1)[-1]["error"]; open(p, "w").write(t)
+    assert e["code"] == "sum" and h.run("version").stdout == "OrtariaCore 1.2.3\n", e
 
 PC = {"os": "linux", "system": "x", "arch": "amd64", "cpu": "x", "cores": 8, "avx2": True, "ram_total_mib": 32600, "ram_free_mib": 27000, "disk_free_bytes": 400 * 10**9, "apps": {"browser": [2600, 9000], "chat": [400, 1500]},
       "gpus": [{"vendor": "nvidia", "name": "NVIDIA GeForce RTX 5070 Ti", "total_mib": 16303, "free_mib": 16000, "driver": "600.1", "compute": "12.0"}]}

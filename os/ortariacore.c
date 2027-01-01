@@ -25,7 +25,7 @@ static void ortaria_starting(const char *model, const char *version, const char 
 #define DRIVER_MIN 580
 #define CUDA_MIN 806             /* RTX 3000: the oldest chip that the engine is compiled for */
 #ifndef VERSION
-#define VERSION "1.2.2"
+#define VERSION "1.2.3"
 #endif
 
 /* ---- files ---- */
