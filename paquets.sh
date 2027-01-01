@@ -16,6 +16,9 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$here/cli/Cargo.toml" | head -n 
 tag=${TAG:-moteur-$version}
 linux=ortaria-moteur-linux-nvidia-x64.tar.gz windows=ortaria-moteur-windows-nvidia-x64.zip
 
+# The ld of mingw writes wrong relocations: the program then crashes on a real Windows, and not under Wine.
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=$here/os/windows/mingw-with-rust.sh
+
 build() {      # target, what rustc gets beside: nothing of this computer stays in the program
     RUSTFLAGS="--remap-path-prefix=$here=. --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$(rustc --print sysroot)=rust $2" \
         cargo build --manifest-path "$here/cli/Cargo.toml" --locked --release --target "$1" --target-dir "$target"
@@ -38,6 +41,7 @@ programs() {
     fi
     if [ "$2" != - ]; then
         build x86_64-pc-windows-gnu "-C target-feature=+crt-static"
+        python3 -I "$here/os/windows/relocations.py" "$target/x86_64-pc-windows-gnu/release/ortariacore.exe"
         add "$2" "$target/x86_64-pc-windows-gnu/release/ortariacore.exe" "$here/os/windows/LISEZMOI.txt" LISEZMOI.txt
         rm -f "$2/ortaria.exe"        # its name is the one of the application, and ortariacore.exe does all that it did
     fi
