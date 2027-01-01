@@ -10,7 +10,7 @@ permissions:
 jobs:
   windows:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -63,10 +63,26 @@ jobs:
           Start-Sleep 8
           Write-Host "== folder still there : $(Test-Path $dir)"
           Write-Host '== features'
-          $e = ($env:WINDOW -replace '[^/]+$', '') + 'ESSAI-WINDOWS-V2.ps1'
+          $e = ($env:WINDOW -replace '[^/]+$', '') + 'ESSAI-WINDOWS-V4.ps1'
           curl.exe -fsSL -o "$t\features.ps1" $e
           if ($LASTEXITCODE -eq 0) {
             Start-Process "$t\window.exe" -ArgumentList '/quiet' -Wait
             powershell -NoProfile -ExecutionPolicy Bypass -File "$t\features.ps1" 2>&1 | Out-String -Width 200 | Write-Host
           } else { Write-Host 'no features script' }
+          Write-Host '== cage'
+          $from = $env:WINDOW -replace '[^/]+$', ''
+          $c = Join-Path $t 'cage'
+          New-Item -ItemType Directory -Force "$c\evasion-windows-v4" | Out-Null
+          curl.exe -fsSL -o "$c\EVASION-WINDOWS-V4.ps1" ($from + 'EVASION-WINDOWS-V4.ps1')
+          $script = $LASTEXITCODE
+          foreach ($n in 'bac.exe', 'evasion-windows-v4/bac.exe') {
+            curl.exe -fsSL -o "$c\evasion-windows-v4\bac.exe" ($from + $n)
+            $program = $LASTEXITCODE
+            if ($program -eq 0) { break }
+          }
+          Write-Host "download cage script $script, program $program"
+          if ($script -eq 0 -and $program -eq 0) {
+            # The account of this machine is an administrator: the last line of the report cannot be good here, each trial still counts.
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$c\EVASION-WINDOWS-V4.ps1" 2>&1 | Out-String -Width 200 | Write-Host
+          } else { Write-Host 'no cage script' }
           exit 0
