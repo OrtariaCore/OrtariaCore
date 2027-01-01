@@ -72,15 +72,15 @@ int main(int c, char **v) {
     if (!e) { puts(err); return 1; }
     to = fopen(v[4], "wb");
     const bool only = getenv("ONLY_IMAGE") != nullptr;          // the image in a process of its own: it is what takes longest
-    int tok[64], depth[GL_ROWS], acc[4] = {0, 1, 3, 5}; uint32_t anc[GL_ROWS];
+    int tok[64], depth[GL_TREE], acc[4] = {0, 1, 3, 5}; uint32_t anc[GL_TREE];
     for (int i = 0; i < 64; ++i) tok[i] = (i*977 + 13) % 4000;
     if (only) goto image;
     if (glm_prefill(e, tok, 21, 0)) return 1;
     put("batch x", e->x, 20*GL_EMBD); put("batch h", e->h, 20*GL_EMBD); put("batch logits", e->logits, GL_VOCAB);       // the last row went through the norm
-    for (int i = 0; i < GL_ROWS; ++i) { const int up = i ? (i - 1)/2 : 0; depth[i] = i ? depth[up] + 1 : 0; anc[i] = 1u << i | (i ? anc[up] : 0); }
+    for (int i = 0; i < GL_TREE; ++i) { const int up = i ? (i - 1)/2 : 0; depth[i] = i ? depth[up] + 1 : 0; anc[i] = 1u << i | (i ? anc[up] : 0); }
     ++shim_step;
-    if (glm_pass(e, tok + 21, depth, anc, GL_ROWS, 21, nullptr, 0)) return 1;
-    put("rows h", e->h, GL_ROWS*GL_EMBD*(gl_in_parts(e->l[GL_NL - 1].down) ? 0 : 1)); put("rows logits", e->logits, (size_t)GL_ROWS*GL_VOCAB); cands("rows best", e->hcand, e->logits, GL_ROWS, 64);
+    if (glm_pass(e, tok + 21, depth, anc, GL_TREE, 21, nullptr, 0)) return 1;
+    put("rows h", e->h, GL_TREE*GL_EMBD*(gl_in_parts(e->l[GL_NL - 1].down) ? 0 : 1)); put("rows logits", e->logits, (size_t)GL_TREE*GL_VOCAB); cands("rows best", e->hcand, e->logits, GL_TREE, 64);
     if (e->has_draft) {
         if (glm_draft(e, 77, 24, acc, 3)) return 1;
         put("draft logits", e->dlogits, (size_t)GL_BLOCK*GL_VOCAB);
