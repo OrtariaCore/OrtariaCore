@@ -10,7 +10,7 @@ permissions:
 jobs:
   windows:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -62,8 +62,57 @@ jobs:
           Write-Host "== uninstall : code $LASTEXITCODE"
           Start-Sleep 8
           Write-Host "== folder still there : $(Test-Path $dir)"
+          Write-Host '== link with OrtariaCore'
+          # The true OrtariaCore that is online, on a machine without a card: found, used after a yes, and each one leaves the other alone.
+          function Judge($ok, $what, $detail = '') { if ($ok) { Write-Host "BON link : $what" } else { Write-Host "RATE link : $what  [$detail]" } }
+          function Engine { $r = & "$dir\ortaria.exe" engine --json 2>$null | Out-String; try { ($r | ConvertFrom-Json).core } catch { Write-Host "engine --json gave: $r" } }
+          function Gone($p) { foreach ($i in 1..30) { if (-not (Test-Path $p)) { return $true }; Start-Sleep 1 }; $false }
+          $core = Join-Path $env:LOCALAPPDATA 'OrtariaCore'
+          $command = "$core\ortaria-moteur\ortariacore.exe"
+          $model = "$core\models\qwen4\false-model.gguf"
+          $env:ORTARIACORE_NO_CHECK = '1'
+          powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install.ps1 | iex" 2>&1 | Out-String -Width 200 | Write-Host
+          $version = if (Test-Path $command) { & $command version 2>&1 | Out-String } else { '' }
+          Judge ($version -match 'OrtariaCore \d') 'OrtariaCore is installed alone' $version
+          Write-Host $version
+          New-Item -ItemType Directory -Force (Split-Path $model) | Out-Null
+          [IO.File]::WriteAllText($model, 'not a model')
+          $sum = (Get-FileHash $model).Hash
+          Start-Process "$t\terminal.exe" -ArgumentList '/quiet' -Wait
+          $e = Engine; $e | ConvertTo-Json -Depth 5 | Write-Host
+          Judge ($e.use -eq 'ask' -and $e.found) 'Ortaria finds it and asks' "use $($e.use)"
+          Judge ($e.version -and $version -match [regex]::Escape($e.version)) 'its version is told' $e.version
+          & "$dir\ortaria.exe" engine use 2>&1 | Out-String | Write-Host
+          Judge ($LASTEXITCODE -eq 0) 'engine use' "code $LASTEXITCODE"
+          $e = Engine
+          Judge ($e.use -eq 'yes') 'it is used after a yes' "use $($e.use)"
+          Judge (-not (Get-ChildItem $env:LOCALAPPDATA -Directory -Filter 'Ortaria' | Get-ChildItem -Recurse -Filter 'ds4-server.exe')) 'no second engine'
+          & "$dir\ortaria.exe" uninstall --yes 2>&1 | Out-String | Write-Host
+          Judge ($LASTEXITCODE -eq 0) 'Ortaria is uninstalled' "code $LASTEXITCODE"
+          Judge (Gone "$dir\ortaria.exe") 'its program is gone'
+          $again = if (Test-Path $command) { & $command version 2>&1 | Out-String } else { '' }
+          Judge ($again -and $again -eq $version) 'OrtariaCore is still there and answers' $again
+          Judge ((Test-Path $model) -and (Get-FileHash $model).Hash -eq $sum) 'the file of a model is still there, unchanged'
+          Start-Process "$t\window.exe" -ArgumentList '/quiet' -Wait
+          if (-not (Test-Path "$dir\ortaria.exe")) { Start-Process "$t\terminal.exe" -ArgumentList '/quiet' -Wait }
+          & "$dir\ortaria.exe" engine use 2>&1 | Out-String | Write-Host
+          if (Test-Path $command) { & $command uninstall --yes --keep-models 2>&1 | Out-String | Write-Host }
+          Judge (Gone $command) 'OrtariaCore is uninstalled by its own command'
+          Judge (Test-Path $model) 'it kept the models'
+          & "$dir\ortaria.exe" doctor 2>&1 | Out-String | Write-Host
+          Judge ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ge 0 -and $LASTEXITCODE -lt 3) 'the commands of Ortaria still answer' "code $LASTEXITCODE"
+          $e = Engine; $e | ConvertTo-Json -Depth 5 | Write-Host
+          Judge ($null -ne $e -and -not $e.found -and $e.use -ne 'yes') 'Ortaria says that it is no longer there' "use $($e.use)"
+          $p = Start-Process "$dir\ortaria-app.exe" -PassThru
+          Start-Sleep 15
+          Judge (-not $p.HasExited) 'the window of Ortaria still opens without it' "code $($p.ExitCode)"
+          Get-Process ortaria* -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+          & "$dir\ortaria.exe" uninstall --yes 2>&1 | Out-String | Write-Host
+          $null = Gone "$dir\ortaria.exe"
+          Remove-Item -Recurse -Force $core -ErrorAction SilentlyContinue
           Write-Host '== features'
-          $e = ($env:WINDOW -replace '[^/]+$', '') + 'ESSAI-WINDOWS-V4.ps1'
+          $e = ($env:WINDOW -replace '[^/]+$', '') + 'ESSAI-WINDOWS-V5.ps1'
           curl.exe -fsSL -o "$t\features.ps1" $e
           if ($LASTEXITCODE -eq 0) {
             Start-Process "$t\window.exe" -ArgumentList '/quiet' -Wait
@@ -72,17 +121,17 @@ jobs:
           Write-Host '== cage'
           $from = $env:WINDOW -replace '[^/]+$', ''
           $c = Join-Path $t 'cage'
-          New-Item -ItemType Directory -Force "$c\evasion-windows-v4" | Out-Null
-          curl.exe -fsSL -o "$c\EVASION-WINDOWS-V4.ps1" ($from + 'EVASION-WINDOWS-V4.ps1')
+          New-Item -ItemType Directory -Force "$c\evasion-windows-v5" | Out-Null
+          curl.exe -fsSL -o "$c\EVASION-WINDOWS-V5.ps1" ($from + 'EVASION-WINDOWS-V5.ps1')
           $script = $LASTEXITCODE
-          foreach ($n in 'bac.exe', 'evasion-windows-v4/bac.exe') {
-            curl.exe -fsSL -o "$c\evasion-windows-v4\bac.exe" ($from + $n)
+          foreach ($n in 'bac.exe', 'evasion-windows-v5/bac.exe') {
+            curl.exe -fsSL -o "$c\evasion-windows-v5\bac.exe" ($from + $n)
             $program = $LASTEXITCODE
             if ($program -eq 0) { break }
           }
           Write-Host "download cage script $script, program $program"
           if ($script -eq 0 -and $program -eq 0) {
             # The account of this machine is an administrator: the last line of the report cannot be good here, each trial still counts.
-            powershell -NoProfile -ExecutionPolicy Bypass -File "$c\EVASION-WINDOWS-V4.ps1" 2>&1 | Out-String -Width 200 | Write-Host
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$c\EVASION-WINDOWS-V5.ps1" 2>&1 | Out-String -Width 200 | Write-Host
           } else { Write-Host 'no cage script' }
           exit 0
