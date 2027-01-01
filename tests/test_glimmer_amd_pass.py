@@ -63,6 +63,7 @@ def tree(d, gen, draft):         # gen None: the sources of glimmer-amd-pass, fo
         for f in ('cuda/glimmer', 'cuda/mmq', 'rocm/glimmer'): shutil.copytree(f'{root}/{f}', f'{d}/{f}', dirs_exist_ok=True)
         shutil.copy(root + '/ds4_glimmer.h', d)
     else: kernels.tree(d)
+    for f in ('ds4_ram_watch.h', 'ds4_linux_memory.h'): shutil.copy(f'{root}/{f}', d)
     os.makedirs(d + '/rocm', exist_ok=True); shutil.copy(root + '/rocm/ds4_amd_chips.h', d + '/rocm')
     for f in os.listdir(root + '/cuda/glimmer') + ['../../ds4_glimmer_cuda.cu', '../../rocm/glimmer/passes.cuh', '../../rocm/glimmer/launch.cuh']:
         p = os.path.normpath('cuda/glimmer/' + f); s = open(f'{root}/{p}').read()
