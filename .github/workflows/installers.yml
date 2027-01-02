@@ -113,7 +113,7 @@ jobs:
           $null = Gone "$dir\ortaria.exe"
           Remove-Item -Recurse -Force $core -ErrorAction SilentlyContinue
           Write-Host '== features'
-          $e = ($env:WINDOW -replace '[^/]+$', '') + 'ESSAI-WINDOWS-V6.ps1'
+          $e = ($env:WINDOW -replace '[^/]+$', '') + 'ESSAI-WINDOWS-V8.ps1'
           curl.exe -fsSL -o "$t\features.ps1" $e
           if ($LASTEXITCODE -eq 0) {
             Start-Process "$t\window.exe" -ArgumentList '/quiet' -Wait
@@ -122,17 +122,17 @@ jobs:
           Write-Host '== cage'
           $from = $env:WINDOW -replace '[^/]+$', ''
           $c = Join-Path $t 'cage'
-          New-Item -ItemType Directory -Force "$c\evasion-windows-v6" | Out-Null
-          curl.exe -fsSL -o "$c\EVASION-WINDOWS-V6.ps1" ($from + 'EVASION-WINDOWS-V6.ps1')
+          New-Item -ItemType Directory -Force "$c\evasion-windows-v8" | Out-Null
+          curl.exe -fsSL -o "$c\EVASION-WINDOWS-V8.ps1" ($from + 'EVASION-WINDOWS-V8.ps1')
           $script = $LASTEXITCODE
-          foreach ($n in 'bac.exe', 'evasion-windows-v6/bac.exe') {
-            curl.exe -fsSL -o "$c\evasion-windows-v6\bac.exe" ($from + $n)
+          foreach ($n in 'bac.exe', 'evasion-windows-v8/bac.exe') {
+            curl.exe -fsSL -o "$c\evasion-windows-v8\bac.exe" ($from + $n)
             $program = $LASTEXITCODE
             if ($program -eq 0) { break }
           }
           Write-Host "download cage script $script, program $program"
           if ($script -eq 0 -and $program -eq 0) {
             # The account of this machine is an administrator: the last line of the report cannot be good here, each trial still counts.
-            powershell -NoProfile -ExecutionPolicy Bypass -File "$c\EVASION-WINDOWS-V6.ps1" 2>&1 | Out-String -Width 200 | Write-Host
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$c\EVASION-WINDOWS-V8.ps1" 2>&1 | Out-String -Width 200 | Write-Host
           } else { Write-Host 'no cage script' }
           exit 0
