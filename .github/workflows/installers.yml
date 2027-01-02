@@ -63,7 +63,7 @@ jobs:
           Start-Sleep 8
           Write-Host "== folder still there : $(Test-Path $dir)"
           Write-Host '== link with OrtariaCore'
-          # The true OrtariaCore that is online, on a machine without a card: found, used after a yes, and each one leaves the other alone.
+          # The true OrtariaCore 1.2.3 that is online, on a machine without a card: found, used after a yes, and each one leaves the other alone.
           function Judge($ok, $what, $detail = '') { if ($ok) { Write-Host "BON link : $what" } else { Write-Host "RATE link : $what  [$detail]" } }
           function Engine { $r = & "$dir\ortaria.exe" engine --json 2>$null | Out-String; try { ($r | ConvertFrom-Json).core } catch { Write-Host "engine --json gave: $r" } }
           function Gone($p) { foreach ($i in 1..30) { if (-not (Test-Path $p)) { return $true }; Start-Sleep 1 }; $false }
@@ -71,7 +71,7 @@ jobs:
           $command = "$core\ortaria-moteur\ortariacore.exe"
           $model = "$core\models\qwen4\false-model.gguf"
           $env:ORTARIACORE_NO_CHECK = '1'
-          powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/OrtariaCore/OrtariaCore/releases/latest/download/install.ps1 | iex" 2>&1 | Out-String -Width 200 | Write-Host
+          powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/OrtariaCore/OrtariaCore/releases/download/moteur-1.2.3/install.ps1 | iex" 2>&1 | Out-String -Width 200 | Write-Host
           $version = if (Test-Path $command) { & $command version 2>&1 | Out-String } else { '' }
           Judge ($version -match 'OrtariaCore \d') 'OrtariaCore is installed alone' $version
           Write-Host $version
@@ -82,6 +82,7 @@ jobs:
           $e = Engine; $e | ConvertTo-Json -Depth 5 | Write-Host
           Judge ($e.use -eq 'ask' -and $e.found) 'Ortaria finds it and asks' "use $($e.use)"
           Judge ($e.version -and $version -match [regex]::Escape($e.version)) 'its version is told' $e.version
+          Judge ($version -match '1\.2\.3' -and $e.old -ne $true) 'it is 1.2.3, and is not said to be old' "old $($e.old)"
           & "$dir\ortaria.exe" engine use 2>&1 | Out-String | Write-Host
           Judge ($LASTEXITCODE -eq 0) 'engine use' "code $LASTEXITCODE"
           $e = Engine
@@ -112,7 +113,7 @@ jobs:
           $null = Gone "$dir\ortaria.exe"
           Remove-Item -Recurse -Force $core -ErrorAction SilentlyContinue
           Write-Host '== features'
-          $e = ($env:WINDOW -replace '[^/]+$', '') + 'ESSAI-WINDOWS-V5.ps1'
+          $e = ($env:WINDOW -replace '[^/]+$', '') + 'ESSAI-WINDOWS-V6.ps1'
           curl.exe -fsSL -o "$t\features.ps1" $e
           if ($LASTEXITCODE -eq 0) {
             Start-Process "$t\window.exe" -ArgumentList '/quiet' -Wait
@@ -121,17 +122,17 @@ jobs:
           Write-Host '== cage'
           $from = $env:WINDOW -replace '[^/]+$', ''
           $c = Join-Path $t 'cage'
-          New-Item -ItemType Directory -Force "$c\evasion-windows-v5" | Out-Null
-          curl.exe -fsSL -o "$c\EVASION-WINDOWS-V5.ps1" ($from + 'EVASION-WINDOWS-V5.ps1')
+          New-Item -ItemType Directory -Force "$c\evasion-windows-v6" | Out-Null
+          curl.exe -fsSL -o "$c\EVASION-WINDOWS-V6.ps1" ($from + 'EVASION-WINDOWS-V6.ps1')
           $script = $LASTEXITCODE
-          foreach ($n in 'bac.exe', 'evasion-windows-v5/bac.exe') {
-            curl.exe -fsSL -o "$c\evasion-windows-v5\bac.exe" ($from + $n)
+          foreach ($n in 'bac.exe', 'evasion-windows-v6/bac.exe') {
+            curl.exe -fsSL -o "$c\evasion-windows-v6\bac.exe" ($from + $n)
             $program = $LASTEXITCODE
             if ($program -eq 0) { break }
           }
           Write-Host "download cage script $script, program $program"
           if ($script -eq 0 -and $program -eq 0) {
             # The account of this machine is an administrator: the last line of the report cannot be good here, each trial still counts.
-            powershell -NoProfile -ExecutionPolicy Bypass -File "$c\EVASION-WINDOWS-V5.ps1" 2>&1 | Out-String -Width 200 | Write-Host
+            powershell -NoProfile -ExecutionPolicy Bypass -File "$c\EVASION-WINDOWS-V6.ps1" 2>&1 | Out-String -Width 200 | Write-Host
           } else { Write-Host 'no cage script' }
           exit 0
